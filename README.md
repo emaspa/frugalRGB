@@ -13,7 +13,7 @@ This app was built for my specific hardware. It currently supports:
 | Device | Connection | Notes |
 |--------|-----------|-------|
 | ASRock Polychrome USB (VID `26CE`, PID `01A2`) | USB HID | Tested on ASRock Z890M Riptide. No admin needed. |
-| MSI Mystic Light (VID `1462`, 185-byte protocol) | USB HID | Tested on MSI MPG Z790I EDGE WIFI (PID `7E03`), the one board whose zones frugalRGB knows. Other Mystic Light boards get a single "All Zones" control. No admin needed. |
+| MSI Mystic Light (VID `1462`, 185-byte protocol) | USB HID | Tested on MSI MPG Z790I EDGE WIFI (PID `7E03`). Per-header zones are also known for MS-7D98 B760 boards (PID `7D98`: JRGB1, JRAINBOW1, JRAINBOW2), untested. Other Mystic Light boards get a single "All Zones" control. No admin needed. |
 | Gigabyte RGB Fusion 2.0 (VID `048D`, ITE IT5711/IT5702/IT8297/IT8950) | USB HID | Tested on Gigabyte X870E Aorus Master X3D. No admin needed. |
 | ASUS Aura USB (VID `0B05`) | USB HID | Mainboard protocol. Onboard RGB and addressable headers are read from the device's config table. PID `19AF` is supported, `1939` and `18F3` are experimental. No admin needed. |
 | Creative Sound BlasterX Katana (VID `041E`, PID `3247`) | USB HID | Soundbar with 49 LEDs. Static (one color or one per zone), breathing, color cycle and rainbow wave, all run by the soundbar itself. Edits the active device profile, so changes persist on the device like with the official app. No admin needed. |

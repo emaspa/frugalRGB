@@ -100,17 +100,66 @@ enum Target {
     Single(Slot),
 }
 
+/// A header a board exposes as its own zone card.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Header {
+    JRgb1,
+    JRgb2,
+    JRainbow1,
+    JRainbow2,
+}
+
+impl Header {
+    /// Zone ids stay fixed per header so saved presets keep matching.
+    fn zone_id(self) -> u8 {
+        match self {
+            Header::JRainbow1 => 2,
+            Header::JRainbow2 => 3,
+            Header::JRgb1 => 4,
+            Header::JRgb2 => 5,
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Header::JRgb1 => "JRGB1",
+            Header::JRgb2 => "JRGB2",
+            Header::JRainbow1 => "JRAINBOW1",
+            Header::JRainbow2 => "JRAINBOW2",
+        }
+    }
+
+    fn slot(self) -> Slot {
+        match self {
+            Header::JRgb1 => Slot::JRgb1,
+            Header::JRgb2 => Slot::JRgb2,
+            Header::JRainbow1 => Slot::JRainbow1,
+            Header::JRainbow2 => Slot::JRainbow2,
+        }
+    }
+}
+
 /// A board this implementation knows the layout of.
 pub struct Board {
     pub pid: u16,
     pub name: &'static str,
     pub onboard_leds: u8,
-    pub jrainbow1: bool,
+    pub headers: &'static [Header],
 }
 
-/// Unknown PIDs still work through the "All Zones" card alone.
-pub const BOARDS: [Board; 1] =
-    [Board { pid: 0x7E03, name: "MSI MPG Z790I EDGE WIFI", onboard_leds: 6, jrainbow1: true }];
+/// Unknown PIDs still work through the "All Zones" card alone. Layouts
+/// follow OpenRGB's MSI 185-byte board table.
+pub const BOARDS: [Board; 2] = [
+    Board { pid: 0x7E03, name: "MSI MPG Z790I EDGE WIFI", onboard_leds: 6, headers: &[Header::JRainbow1] },
+    // MS-7D98 covers several B760 boards, among them B760 GAMING PLUS WIFI
+    // and PRO B760-P WIFI DDR4
+    Board {
+        pid: 0x7D98,
+        name: "MSI B760 (MS-7D98)",
+        onboard_leds: 0,
+        headers: &[Header::JRgb1, Header::JRainbow1, Header::JRainbow2],
+    },
+];
 
 pub fn board(pid: u16) -> Option<&'static Board> {
     BOARDS.iter().find(|b| b.pid == pid)
@@ -187,9 +236,9 @@ impl Msi {
                 zones.push(Zone::new(1, "Onboard LEDs"));
                 targets.push(Target::Onboard);
             }
-            if known.is_some_and(|b| b.jrainbow1) {
-                zones.push(Zone::new(2, "JRAINBOW1"));
-                targets.push(Target::Single(Slot::JRainbow1));
+            for &header in known.map_or(&[][..], |b| b.headers) {
+                zones.push(Zone::new(header.zone_id(), header.label()));
+                targets.push(Target::Single(header.slot()));
             }
         }
         log::info!("MSI Mystic Light: {} zone(s) detected", zones.len());
@@ -330,5 +379,73 @@ impl Controller for Msi {
 
     fn save(&mut self) -> Result<()> {
         self.send(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// Hands out a fixed state report and records what gets sent.
+    struct FakeBoard {
+        state: Vec<u8>,
+        sent: Arc<Mutex<Vec<Vec<u8>>>>,
+    }
+
+    impl HidTransport for FakeBoard {
+        fn write(&mut self, _: &[u8]) -> Result<()> {
+            Ok(())
+        }
+        fn read(&mut self, _: usize, _: i32) -> Result<Vec<u8>> {
+            Ok(Vec::new())
+        }
+        fn send_feature_report(&mut self, data: &[u8]) -> Result<()> {
+            self.sent.lock().unwrap().push(data.to_vec());
+            Ok(())
+        }
+        fn get_feature_report(&mut self, _: u8, _: usize) -> Result<Vec<u8>> {
+            Ok(self.state.clone())
+        }
+    }
+
+    fn open(pid: u16) -> (Msi, Arc<Mutex<Vec<Vec<u8>>>>) {
+        let mut state = vec![0u8; PACKET_SIZE];
+        state[0] = REPORT_ID;
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let dev = FakeBoard { state, sent: Arc::clone(&sent) };
+        (Msi::new(Box::new(dev), pid).unwrap(), sent)
+    }
+
+    fn zone_names(msi: &Msi) -> Vec<(u8, &str)> {
+        msi.zones().iter().map(|z| (z.id, z.name.as_str())).collect()
+    }
+
+    #[test]
+    fn b760_exposes_its_three_headers() {
+        let (msi, _) = open(0x7D98);
+        assert_eq!(msi.name(), "MSI B760 (MS-7D98)");
+        assert_eq!(zone_names(&msi), [(0, "All Zones"), (4, "JRGB1"), (2, "JRAINBOW1"), (3, "JRAINBOW2")]);
+    }
+
+    #[test]
+    fn z790i_zones_are_unchanged() {
+        let (msi, _) = open(0x7E03);
+        assert_eq!(zone_names(&msi), [(0, "All Zones"), (1, "Onboard LEDs"), (2, "JRAINBOW1")]);
+    }
+
+    #[test]
+    fn a_header_zone_writes_only_its_own_block() {
+        let (mut msi, sent) = open(0x7D98);
+        msi.write_zones(&[ZoneWrite::lit(3, [10, 20, 30])]).unwrap();
+        let report = sent.lock().unwrap().pop().unwrap();
+
+        let at = Slot::JRainbow2.offset();
+        assert_eq!(&report[at..at + 4], &[MODE_STATIC, 10, 20, 30]);
+        for other in [Slot::JRgb1, Slot::JRainbow1, Slot::Onboard] {
+            let o = other.offset();
+            assert!(report[o..o + 10].iter().all(|&b| b == 0), "{other:?} was touched");
+        }
+        assert_eq!(report[SAVE_FLAG], 0);
     }
 }
