@@ -320,6 +320,10 @@ mod platform {
                 continue;
             };
             if vendor != ASUS_SUBSYSTEM_VENDOR {
+                // Named once, so a report shows which card it is
+                let slot = pci.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+                log::info!("GPU: {slot} (subsys 0x{vendor:04X}:0x{device:04X}), no RGB support");
+                claimed.push(pci);
                 continue;
             }
 
@@ -408,6 +412,9 @@ mod platform {
         };
 
         for gpu in gpus {
+            // Every card is named, so a report shows which one an
+            // unsupported card is
+            log::info!("GPU: {} (subsys 0x{:04X}:0x{:04X})", gpu.name, gpu.subsystem_vendor, gpu.subsystem_device);
             if gpu.subsystem_vendor != ASUS_SUBSYSTEM_VENDOR {
                 continue;
             }
