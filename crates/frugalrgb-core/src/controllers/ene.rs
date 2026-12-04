@@ -4,13 +4,17 @@
 //! Registers are 16-bit. A word write to command 0x00 selects the register
 //! (address byte-swapped); the value is then written through command 0x01
 //! or read back through command 0x81.
+//!
+//! In static mode the DDR5 and GPU chips show one colour per LED from their
+//! effect colour registers, which is how a gradient is drawn on them. That
+//! state is the chip's normal one, so Save to Hardware can store it.
 
 use std::sync::{Arc, MutexGuard};
 
 use super::{hex_rows, Controller};
 use crate::transport::SmBus;
 pub use crate::transport::SharedBus;
-use crate::{Correction, Error, Mode, Result, Rgb, Zone, ZoneWrite};
+use crate::{Correction, Error, LedWrite, Mode, Result, Rgb, Zone, ZoneWrite};
 
 const REG_DEVICE_NAME: u16 = 0x1000;
 const REG_MICRON_CHECK: u16 = 0x1030;
@@ -38,6 +42,16 @@ const MODES: [Mode; 6] = [
     Mode::ColorCycle,
     Mode::Rainbow,
     Mode::Strobe,
+];
+
+const PER_LED_MODES: [Mode; 7] = [
+    Mode::Off,
+    Mode::Static,
+    Mode::Breathing,
+    Mode::ColorCycle,
+    Mode::Rainbow,
+    Mode::Strobe,
+    Mode::Gradient,
 ];
 
 fn mode_value(mode: Mode) -> u8 {
@@ -112,7 +126,7 @@ impl EneV2 {
     /// effects so that neighbouring sticks run the same way.
     fn ddr5(bus: SharedBus, addr: u8, direction: u8) -> Result<Self> {
         let num_leds = led_count(&mut *lock(&bus)?, addr, 2).unwrap_or(8);
-        let mut zones = vec![Zone::all(0, "All LEDs")];
+        let mut zones = vec![Zone::all(0, "All LEDs").addressable(u16::from(num_leds))];
         zones.extend((1..=num_leds).map(|i| Zone::new(i, format!("LED {i}"))));
         Self::start(bus, addr, format!("ENE DDR5 (0x{addr:02X})"), num_leds, direction, zones)
     }
@@ -123,7 +137,7 @@ impl EneV2 {
         let zones = if num_leds == 1 {
             vec![Zone::new(0, "GPU")]
         } else {
-            let mut zones = vec![Zone::all(0, "All LEDs")];
+            let mut zones = vec![Zone::all(0, "All LEDs").addressable(u16::from(num_leds))];
             zones.extend((1..=num_leds).map(|i| Zone::new(i, format!("LED {i}"))));
             zones
         };
@@ -142,6 +156,18 @@ impl EneV2 {
         // Effect mode: the V2 effect colour registers are only used in it
         write_register(&mut *lock(&bus)?, addr, REG_DIRECT_SELECT, 0x00)?;
         Ok(EneV2 { bus, addr, name, num_leds, direction, zones, correction: Correction::default() })
+    }
+
+    /// The register index of the `i`th LED of a gradient. Sticks in odd
+    /// slots are mounted the other way round, so their order is reversed
+    /// to make a gradient run the same way on neighbouring sticks, as the
+    /// `direction` register does for animated effects.
+    fn gradient_led(&self, i: u8) -> u8 {
+        if self.direction == 0 {
+            i
+        } else {
+            self.num_leds - 1 - i
+        }
     }
 
     /// Colour registers hold red, blue, green in that order.
@@ -191,7 +217,11 @@ impl Controller for EneV2 {
     }
 
     fn supported_modes(&self) -> &'static [Mode] {
-        &MODES
+        if self.zones.iter().any(|z| z.leds > 0) {
+            &PER_LED_MODES
+        } else {
+            &MODES
+        }
     }
 
     fn hardware_animates(&self, mode: Mode) -> bool {
@@ -226,6 +256,38 @@ impl Controller for EneV2 {
                 }
                 _ => {}
             }
+        }
+        write_register(&mut *bus, self.addr, REG_APPLY, APPLY)
+    }
+
+    /// A gradient is static mode with a colour per LED. Each LED starts
+    /// from `zones` (the all-LEDs card, then its own card), the gradient
+    /// then replaces them, and LEDs whose card is unchecked stay dark.
+    fn write_leds(&mut self, zones: &[ZoneWrite], leds: &[LedWrite]) -> Result<()> {
+        let mut colors = vec![[0u8; 3]; usize::from(self.num_leds)];
+        for zw in zones {
+            let color = zw.color.unwrap_or([0, 0, 0]);
+            match zw.zone {
+                0 => colors.fill(color),
+                zone if zone <= self.num_leds => colors[usize::from(zone - 1)] = color,
+                _ => {}
+            }
+        }
+        for lw in leds.iter().filter(|lw| lw.zone == 0) {
+            for (i, &color) in (0..self.num_leds).zip(&lw.leds) {
+                colors[usize::from(self.gradient_led(i))] = color;
+            }
+        }
+        for zw in zones {
+            if zw.color.is_none() && (1..=self.num_leds).contains(&zw.zone) {
+                colors[usize::from(zw.zone - 1)] = [0, 0, 0];
+            }
+        }
+
+        self.set_mode(Mode::Static, 1)?;
+        let mut bus = lock(&self.bus)?;
+        for (led, color) in (0..self.num_leds).zip(colors) {
+            Self::write_led(&mut *bus, self.addr, led, self.correction.apply(color))?;
         }
         write_register(&mut *bus, self.addr, REG_APPLY, APPLY)
     }
@@ -371,4 +433,139 @@ pub fn detect_dram(bus: &SharedBus, claimed: &[u8]) -> Vec<EneDram> {
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    /// A chip that reports `leds` LEDs and logs every register write as
+    /// `(register, value)`.
+    struct FakeChip {
+        leds: u8,
+        selected: u16,
+        writes: Log,
+    }
+
+    impl SmBus for FakeChip {
+        fn read_byte_data(&mut self, _addr: u8, _cmd: u8) -> Result<u8> {
+            let config = REG_CONFIG_TABLE..REG_CONFIG_TABLE + 0x20;
+            Ok(if config.contains(&self.selected) { self.leds } else { 0 })
+        }
+        fn write_byte_data(&mut self, _addr: u8, cmd: u8, value: u8) -> Result<()> {
+            assert_eq!(cmd, 0x01);
+            self.writes.lock().unwrap().push((self.selected, value));
+            Ok(())
+        }
+        fn write_word_data(&mut self, _addr: u8, cmd: u8, value: u16) -> Result<()> {
+            assert_eq!(cmd, 0x00);
+            self.selected = value.swap_bytes();
+            Ok(())
+        }
+        fn write_block_data(&mut self, _: u8, _: u8, _: &[u8]) -> Result<()> {
+            panic!("ENE writes go register by register")
+        }
+    }
+
+    /// Every register write, as `(register, value)`.
+    type Log = Arc<Mutex<Vec<(u16, u8)>>>;
+
+    fn chip(leds: u8) -> (SharedBus, Log) {
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        let fake = FakeChip { leds, selected: 0, writes: Arc::clone(&writes) };
+        (Arc::new(Mutex::new(fake)), writes)
+    }
+
+    fn taken(writes: &Log) -> Vec<(u16, u8)> {
+        std::mem::take(&mut *writes.lock().unwrap())
+    }
+
+    /// The writes that set LED `led` to `[r, g, b]`: red, blue, green.
+    fn led(led: u16, [r, g, b]: Rgb) -> [(u16, u8); 3] {
+        let at = REG_V2_EFFECT_COLOR + 3 * led;
+        [(at, r), (at + 1, b), (at + 2, g)]
+    }
+
+    const A: Rgb = [10, 20, 30];
+    const B: Rgb = [40, 50, 60];
+    const C: Rgb = [70, 80, 90];
+    const D: Rgb = [100, 110, 120];
+    const DARK: Rgb = [0, 0, 0];
+
+    /// Static mode, then the four LEDs in register order, then apply.
+    fn expected(direction: u8, colors: [Rgb; 4]) -> Vec<(u16, u8)> {
+        let mut writes = vec![(REG_DIRECT_SELECT, 0x00), (REG_MODE, 0x01), (REG_SPEED, 0x01), (REG_DIRECTION, direction)];
+        for (i, color) in colors.into_iter().enumerate() {
+            writes.extend(led(i as u16, color));
+        }
+        writes.push((REG_APPLY, APPLY));
+        writes
+    }
+
+    #[test]
+    fn a_ddr5_stick_takes_a_gradient_along_its_leds() {
+        let (bus, writes) = chip(4);
+        let mut stick = EneV2::ddr5(bus, 0x70, 0).unwrap();
+        assert_eq!(stick.zones()[0].leds, 4);
+        assert!(stick.supported_modes().contains(&Mode::Gradient));
+        taken(&writes);
+
+        // LED 2's own colour gives way to the gradient; LED 4 is unchecked
+        let cards = [ZoneWrite::lit(2, [0, 0, 255]), ZoneWrite::off(4)];
+        stick.write_leds(&cards, &[LedWrite { zone: 0, leds: vec![A, B, C, D] }]).unwrap();
+
+        assert_eq!(taken(&writes), expected(0, [A, B, C, DARK]));
+    }
+
+    #[test]
+    fn a_reversed_stick_runs_its_gradient_the_other_way() {
+        let (bus, writes) = chip(4);
+        let mut stick = EneV2::ddr5(bus, 0x71, 1).unwrap();
+        taken(&writes);
+        stick.write_leds(&[], &[LedWrite { zone: 0, leds: vec![A, B, C, D] }]).unwrap();
+        assert_eq!(taken(&writes), expected(1, [D, C, B, A]));
+    }
+
+    #[test]
+    fn a_short_gradient_leaves_the_other_leds_at_their_card_colour() {
+        let (bus, writes) = chip(4);
+        let mut stick = EneV2::ddr5(bus, 0x70, 0).unwrap();
+        taken(&writes);
+        stick.write_leds(&[ZoneWrite::lit(4, D)], &[LedWrite { zone: 0, leds: vec![A, B] }]).unwrap();
+        assert_eq!(taken(&writes), expected(0, [A, B, DARK, D]));
+    }
+
+    #[test]
+    fn calibration_applies_to_gradient_colours() {
+        let (bus, writes) = chip(4);
+        let mut stick = EneV2::ddr5(bus, 0x70, 0).unwrap();
+        stick.set_correction(Correction([0.5, 1.0, 1.0]));
+        taken(&writes);
+        stick.write_leds(&[], &[LedWrite { zone: 0, leds: vec![[200, 0, 0]; 4] }]).unwrap();
+        assert_eq!(taken(&writes), expected(0, [[100, 0, 0]; 4]));
+    }
+
+    #[test]
+    fn a_gradient_is_ordinary_static_state_so_it_can_be_saved() {
+        let (bus, writes) = chip(4);
+        let mut stick = EneV2::ddr5(bus, 0x70, 0).unwrap();
+        stick.write_leds(&[], &[LedWrite { zone: 0, leds: vec![A; 4] }]).unwrap();
+        taken(&writes);
+        stick.save().unwrap();
+        assert_eq!(taken(&writes), [(REG_APPLY, SAVE)]);
+    }
+
+    #[test]
+    fn a_multi_led_gpu_takes_a_gradient_and_a_single_led_one_does_not() {
+        let (bus, _) = chip(4);
+        let gpu = EneV2::gpu(bus, "ASUS TUF").unwrap();
+        assert_eq!(gpu.zones()[0].leds, 4);
+        assert!(gpu.supported_modes().contains(&Mode::Gradient));
+
+        let (bus, _) = chip(1);
+        let gpu = EneV2::gpu(bus, "ASUS TUF").unwrap();
+        assert_eq!(gpu.zones()[0].leds, 0);
+        assert!(!gpu.supported_modes().contains(&Mode::Gradient));
+    }
 }
