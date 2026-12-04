@@ -2,29 +2,39 @@
 //!
 //! [`resolve`] maps the UI's zone cards onto per-device zone states,
 //! [`apply`] writes them, and [`run_software`] animates the devices that
-//! cannot run an effect in hardware.
+//! cannot run an effect in hardware. [`gradients`] lays out per-LED
+//! colours for the gradient effect.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use crate::{Controller, DeviceInfo, Error, Mode, Result, Rgb, ZoneWrite};
+use crate::{Controller, DeviceInfo, Error, LedWrite, Mode, Result, Rgb, ZoneWrite};
 
 /// One zone card: a zone of the device at index `device`, its checkbox and
-/// its colour.
+/// its colour. `end` is where the gradient effect fades to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Card {
     pub device: usize,
     pub zone: u8,
     pub enabled: bool,
     pub color: Rgb,
+    pub end: Rgb,
 }
 
-/// The zone states to write to one device, in write order.
+/// The zone states to write to one device, in write order. Zones in `leds`
+/// are lit LED by LED and do not appear in `zones`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DevicePlan {
     pub device: usize,
     pub zones: Vec<ZoneWrite>,
+    pub leds: Vec<LedWrite>,
+}
+
+impl DevicePlan {
+    pub fn new(device: usize, zones: Vec<ZoneWrite>) -> Self {
+        DevicePlan { device, zones, leds: Vec::new() }
+    }
 }
 
 /// Turn zone cards into the state to write to each device.
@@ -42,7 +52,7 @@ pub fn resolve(cards: &[Card], devices: &[DeviceInfo]) -> Vec<DevicePlan> {
         let slot = match plans.iter().position(|p| p.device == card.device) {
             Some(slot) => slot,
             None => {
-                plans.push(DevicePlan { device: card.device, zones: Vec::new() });
+                plans.push(DevicePlan::new(card.device, Vec::new()));
                 any_enabled.push(false);
                 plans.len() - 1
             }
@@ -68,6 +78,59 @@ pub fn resolve(cards: &[Card], devices: &[DeviceInfo]) -> Vec<DevicePlan> {
     plans
 }
 
+/// LEDs a gradient spans when the zone's layout is not known.
+pub const DEFAULT_RUN: u16 = 40;
+
+/// One colour per LED: every run of `layout` (one per fan, in chain order)
+/// fades from `start` to `end` at its middle and back, so a ring closes
+/// without a seam. An empty layout is one run of [`DEFAULT_RUN`]. LEDs past
+/// `capacity` are dropped.
+pub fn gradient(start: Rgb, end: Rgb, layout: &[u16], capacity: usize) -> Vec<Rgb> {
+    let default = [DEFAULT_RUN];
+    let runs = if layout.is_empty() { &default[..] } else { layout };
+    let mut leds = Vec::new();
+    for &run in runs {
+        for i in 0..run {
+            // 0 at either end of the run, 1 in its middle
+            let position = f64::from(i) / f64::from(run);
+            let weight = 1.0 - (2.0 * position - 1.0).abs();
+            let mix = |a: u8, b: u8| (f64::from(a) + (f64::from(b) - f64::from(a)) * weight).round() as u8;
+            leds.push([mix(start[0], end[0]), mix(start[1], end[1]), mix(start[2], end[2])]);
+        }
+    }
+    leds.truncate(capacity);
+    leds
+}
+
+/// Turn resolved plans into gradient plans: every lit zone that can take
+/// per-LED colours moves from `zones` to `leds`, with a [`gradient`] from
+/// its card's colour to its end colour over `layout(device, zone)`.
+pub fn gradients(
+    plans: &mut [DevicePlan],
+    cards: &[Card],
+    devices: &[DeviceInfo],
+    layout: impl Fn(usize, u8) -> Vec<u16>,
+) {
+    for plan in plans {
+        let Some(device) = devices.get(plan.device) else {
+            continue;
+        };
+        let mut uniform = Vec::new();
+        for zw in plan.zones.drain(..) {
+            let capacity = device.zones.iter().find(|z| z.id == zw.zone).map_or(0, |z| usize::from(z.leds));
+            let card = cards.iter().find(|c| c.device == plan.device && c.zone == zw.zone);
+            match (zw.color, card) {
+                (Some(color), Some(card)) if capacity > 0 => plan.leds.push(LedWrite {
+                    zone: zw.zone,
+                    leds: gradient(color, card.end, &layout(plan.device, zw.zone), capacity),
+                }),
+                _ => uniform.push(zw),
+            }
+        }
+        plan.zones = uniform;
+    }
+}
+
 /// The speed slider (0.2 to 3.0) as the 0-5 step devices take.
 fn speed_step(speed: f64) -> u8 {
     speed.clamp(0.0, 5.0) as u8
@@ -86,7 +149,14 @@ pub fn apply(
         let Some(ctrl) = controllers.get_mut(plan.device) else {
             continue;
         };
-        if let Err(e) = ctrl.apply(mode, speed_step(speed), &plan.zones) {
+        let written = if plan.leds.is_empty() {
+            // Without per-LED zones a gradient is the zones' own colours
+            let mode = if mode == Mode::Gradient { Mode::Static } else { mode };
+            ctrl.apply(mode, speed_step(speed), &plan.zones)
+        } else {
+            ctrl.write_leds(&plan.zones, &plan.leds)
+        };
+        if let Err(e) = written {
             log::warn!("Failed to apply {} on {}: {e}", mode.effect_name(), ctrl.name());
             failures.push((plan.device, e));
         }
@@ -99,9 +169,8 @@ pub fn turn_off(controllers: &mut [Box<dyn Controller>]) -> Vec<(usize, Error)> 
     let plans: Vec<DevicePlan> = controllers
         .iter()
         .enumerate()
-        .map(|(device, ctrl)| DevicePlan {
-            device,
-            zones: ctrl.zones().iter().map(|z| ZoneWrite::lit(z.id, [0, 0, 0])).collect(),
+        .map(|(device, ctrl)| {
+            DevicePlan::new(device, ctrl.zones().iter().map(|z| ZoneWrite::lit(z.id, [0, 0, 0])).collect())
         })
         .collect();
     apply(controllers, Mode::Off, 1.0, &plans)
@@ -166,7 +235,7 @@ pub fn frame_color(mode: Mode, t: f64, base: Rgb) -> Rgb {
                 [0, 0, 0]
             }
         }
-        Mode::Off | Mode::Static => base,
+        Mode::Off | Mode::Static | Mode::Gradient => base,
     }
 }
 

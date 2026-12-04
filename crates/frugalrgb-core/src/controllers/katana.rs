@@ -263,7 +263,7 @@ impl Katana {
         match self.mode {
             Mode::Off => return self.write_lights(false),
 
-            Mode::Static => {
+            Mode::Static | Mode::Gradient => {
                 self.write_type(TYPE_STATIC)?;
                 let colors = self.zone_colors;
                 if colors.iter().all(|c| *c == colors[0]) {

@@ -8,6 +8,12 @@ export struct ZoneCard {
     header: bool,
     enabled: bool,
     color: color,
+    // Takes one colour per LED, so it can show a gradient.
+    addressable: bool,
+    // Where the gradient fades to.
+    end: color,
+    // What is plugged into the header, as LED counts ("4x16").
+    layout: string,
 }
 
 // A checkbox with no state of its own: it shows what the model says, so a
@@ -37,12 +43,40 @@ component Check inherits Rectangle {
     }
 }
 
+// A colour box on a zone row. Clicking it paints it with the brush.
+component Swatch inherits Rectangle {
+    in property <color> shade;
+    in property <bool> lit;
+    callback clicked();
+
+    width: 46px;
+    height: 18px;
+    border-radius: 4px;
+    border-width: 1px;
+    border-color: swatch-touch.has-hover ? #ffffff : #ffffff40;
+    background: root.shade;
+    opacity: root.lit ? 1 : 0.3;
+
+    swatch-touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
 component ZoneRow inherits Rectangle {
     in property <ZoneCard> card;
+    // The gradient effect is selected.
+    in property <bool> gradient;
     callback toggled(bool);
     callback painted();
+    callback end-painted();
+    callback layout-edited(string);
 
-    height: 30px;
+    property <bool> shows-gradient: root.gradient && root.card.addressable;
+
+    min-height: 30px;
     border-radius: 6px;
     background: #ffffff0a;
 
@@ -69,23 +103,43 @@ component ZoneRow inherits Rectangle {
             color: root.card.enabled ? Palette.foreground : Palette.foreground.transparentize(0.55);
         }
 
+        if root.shows-gradient: VerticalLayout {
+            alignment: center;
+            LineEdit {
+                width: 130px;
+                placeholder-text: "LEDs, e.g. 4x16";
+                text: root.card.layout;
+                edited(text) => {
+                    root.layout-edited(text);
+                }
+            }
+        }
+
         VerticalLayout {
             alignment: center;
             // The zone's colour. Clicking it paints the zone with the brush.
-            Rectangle {
-                width: 46px;
-                height: 18px;
-                border-radius: 4px;
-                border-width: 1px;
-                border-color: swatch-touch.has-hover ? #ffffff : #ffffff40;
-                background: root.card.color;
-                opacity: root.card.enabled ? 1 : 0.3;
+            Swatch {
+                shade: root.card.color;
+                lit: root.card.enabled;
+                clicked => {
+                    root.painted();
+                }
+            }
+        }
 
-                swatch-touch := TouchArea {
-                    mouse-cursor: pointer;
-                    clicked => {
-                        root.painted();
-                    }
+        if root.shows-gradient: Text {
+            text: "→";
+            vertical-alignment: center;
+            color: Palette.foreground.transparentize(0.45);
+        }
+
+        if root.shows-gradient: VerticalLayout {
+            alignment: center;
+            Swatch {
+                shade: root.card.end;
+                lit: root.card.enabled;
+                clicked => {
+                    root.end-painted();
                 }
             }
         }
@@ -471,6 +525,8 @@ export component MainWindow inherits Window {
     in property <[ZoneCard]> cards;
     callback card-toggled(int, bool);
     callback card-painted(int);
+    callback card-end-painted(int);
+    callback card-layout-edited(int, string);
 
     // The brush: the colour that the checked zones are painted with.
     in-out property <float> hue;
@@ -630,11 +686,18 @@ export component MainWindow inherits Window {
                             }
                             ZoneRow {
                                 card: card;
+                                gradient: root.effects[root.effect-index] == "Gradient";
                                 toggled(on) => {
                                     root.card-toggled(index, on);
                                 }
                                 painted => {
                                     root.card-painted(index);
+                                }
+                                end-painted => {
+                                    root.card-end-painted(index);
+                                }
+                                layout-edited(text) => {
+                                    root.card-layout-edited(index, text);
                                 }
                             }
                         }
@@ -793,6 +856,13 @@ export component MainWindow inherits Window {
                         maximum: 3.0;
                         value <=> root.speed;
                     }
+                }
+
+                if root.effects[root.effect-index] == "Gradient": Text {
+                    text: "Each fan fades from the zone's color to its second swatch and back. Type the LED count of each fan on the header, in chain order: 16,16,8 or 4x16. A gradient is sent from this PC and cannot be saved to the board, so turn on Start at login to keep it.";
+                    wrap: word-wrap;
+                    font-size: 11px;
+                    color: Palette.foreground.transparentize(0.45);
                 }
 
                 Rectangle {

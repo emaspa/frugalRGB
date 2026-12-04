@@ -99,7 +99,12 @@ pub fn apply(name: Option<&str>) -> Result<(), String> {
 
     let plans = {
         let infos = DeviceInfo::all(&controllers);
-        engine::resolve(&preset.cards(&infos), &infos)
+        let cards = preset.cards(&infos);
+        let mut plans = engine::resolve(&cards, &infos);
+        if mode == frugalrgb_core::Mode::Gradient {
+            engine::gradients(&mut plans, &cards, &infos, |device, zone| config.layout(&infos, device, zone));
+        }
+        plans
     };
     let failures = engine::apply(&mut controllers, mode, preset.speed(), &plans);
     report(failures, &controllers)?;

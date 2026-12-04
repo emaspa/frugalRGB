@@ -51,7 +51,7 @@ const MODES: [Mode; 6] = [
 fn mode_value(mode: Mode) -> u8 {
     match mode {
         Mode::Off => 0x00,
-        Mode::Static => 0x01,
+        Mode::Static | Mode::Gradient => 0x01,
         Mode::Breathing => 0x02,
         Mode::Strobe => 0x03,
         Mode::ColorCycle => 0x04,

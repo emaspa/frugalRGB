@@ -65,7 +65,7 @@ const LAYOUT_IT8297: &[(u8, &str)] = &[
 fn effect_for(mode: Mode) -> u8 {
     match mode {
         Mode::Off => EFFECT_NONE,
-        Mode::Static => EFFECT_STATIC,
+        Mode::Static | Mode::Gradient => EFFECT_STATIC,
         Mode::Breathing => EFFECT_PULSE,
         Mode::Strobe => EFFECT_BLINKING,
         // Rainbow is colour cycle with the random-colour flag set
@@ -294,7 +294,7 @@ impl Gigabyte {
             Mode::ColorCycle | Mode::Rainbow => {
                 pkt[22..24].copy_from_slice(&colorcycle_period(hw_speed).to_le_bytes())
             }
-            Mode::Off | Mode::Static => {}
+            Mode::Off | Mode::Static | Mode::Gradient => {}
         }
         if mode == Mode::Rainbow {
             pkt[30] = 7;

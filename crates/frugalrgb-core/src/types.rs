@@ -44,16 +44,20 @@ pub enum Mode {
     ColorCycle,
     Rainbow,
     Strobe,
+    /// Each zone that takes per-LED colours fades from its colour to its
+    /// end colour and back, once per fan. Other zones show their colour.
+    Gradient,
 }
 
 impl Mode {
-    pub const ALL: [Mode; 6] = [
+    pub const ALL: [Mode; 7] = [
         Mode::Off,
         Mode::Static,
         Mode::Breathing,
         Mode::ColorCycle,
         Mode::Rainbow,
         Mode::Strobe,
+        Mode::Gradient,
     ];
 
     /// Parse the effect name used in preset files (`"color_cycle"`, ...).
@@ -69,11 +73,12 @@ impl Mode {
             Mode::ColorCycle => "color_cycle",
             Mode::Rainbow => "rainbow",
             Mode::Strobe => "strobe",
+            Mode::Gradient => "gradient",
         }
     }
 
     pub fn is_animated(self) -> bool {
-        !matches!(self, Mode::Off | Mode::Static)
+        !matches!(self, Mode::Off | Mode::Static | Mode::Gradient)
     }
 }
 
@@ -85,15 +90,24 @@ pub struct Zone {
     /// A pseudo-zone that addresses every LED on the device ("All Zones"),
     /// as opposed to one physical zone.
     pub is_all: bool,
+    /// How many LEDs the zone can colour one by one, through
+    /// [`Controller::write_leds`](crate::Controller::write_leds). 0 when
+    /// the zone takes a single colour.
+    pub leds: u16,
 }
 
 impl Zone {
     pub fn new(id: u8, name: impl Into<String>) -> Self {
-        Zone { id, name: name.into(), is_all: false }
+        Zone { id, name: name.into(), is_all: false, leds: 0 }
     }
 
     pub fn all(id: u8, name: impl Into<String>) -> Self {
-        Zone { id, name: name.into(), is_all: true }
+        Zone { id, name: name.into(), is_all: true, leds: 0 }
+    }
+
+    /// The same zone, taking up to `leds` colours of its own.
+    pub fn addressable(self, leds: u16) -> Self {
+        Zone { leds, ..self }
     }
 }
 
@@ -112,6 +126,13 @@ impl ZoneWrite {
     pub fn off(zone: u8) -> Self {
         ZoneWrite { zone, color: None }
     }
+}
+
+/// One colour per LED of a zone, first LED first.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LedWrite {
+    pub zone: u8,
+    pub leds: Vec<Rgb>,
 }
 
 /// Per-channel brightness multipliers that compensate for LED imbalance.

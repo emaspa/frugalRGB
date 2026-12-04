@@ -43,6 +43,9 @@ pub struct ZoneState {
     /// Missing in hand-edited files: the preset's global colour applies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<Rgb>,
+    /// Where the gradient effect fades to. Missing: the zone's colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<Rgb>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -75,11 +78,13 @@ impl Preset {
         for (device, info) in devices.iter().enumerate() {
             for zone in &info.zones {
                 let saved = self.devices.get(&zone_key(info, zone));
+                let color = saved.and_then(|s| s.color).unwrap_or(self.color);
                 cards.push(Card {
                     device,
                     zone: zone.id,
                     enabled: saved.map_or(true, |s| s.enabled),
-                    color: saved.and_then(|s| s.color).unwrap_or(self.color),
+                    color,
+                    end: saved.and_then(|s| s.end).unwrap_or(color),
                 });
             }
         }
@@ -123,6 +128,31 @@ impl Calibration {
     }
 }
 
+/// Longest chain a layout may describe, in LEDs.
+const MAX_LAYOUT_LEDS: u32 = 1000;
+
+/// What is plugged into a header, as LED counts in chain order: `16,16,8`
+/// for two fans and a pump, `4x16` for four fans of 16 LEDs, or both mixed
+/// (`2x16,8`). Empty text is an empty layout; `None` means it is malformed.
+pub fn parse_layout(text: &str) -> Option<Vec<u16>> {
+    let mut runs = Vec::new();
+    for part in text.split([',', ' ', ';']).filter(|p| !p.is_empty()) {
+        let part = part.to_ascii_lowercase();
+        let (count, leds) = match part.split_once(['x', '*']) {
+            Some((count, leds)) => (count.parse::<u16>().ok()?, leds.parse::<u16>().ok()?),
+            None => (1, part.parse::<u16>().ok()?),
+        };
+        if count == 0 || leds == 0 {
+            return None;
+        }
+        runs.extend(std::iter::repeat_n(leds, usize::from(count)));
+        if runs.iter().map(|&r| u32::from(r)).sum::<u32>() > MAX_LAYOUT_LEDS {
+            return None;
+        }
+    }
+    Some(runs)
+}
+
 fn no_preset() -> String {
     NO_PRESET.to_string()
 }
@@ -142,6 +172,10 @@ pub struct Config {
     /// Window size and position as `WIDTHxHEIGHT+X+Y`, in pixels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_geometry: Option<String>,
+    /// What is plugged into each per-LED zone, as typed (see
+    /// [`parse_layout`]), keyed by [`zone_key`].
+    #[serde(default, skip_serializing_if = "IndexMap::is_empty")]
+    pub led_layouts: IndexMap<String, String>,
     /// Settings this version does not know are kept as they are.
     #[serde(flatten)]
     pub other: IndexMap<String, serde_json::Value>,
@@ -156,6 +190,7 @@ impl Default for Config {
             start_minimized: false,
             startup_preset: no_preset(),
             window_geometry: None,
+            led_layouts: IndexMap::new(),
             other: IndexMap::new(),
         }
     }
@@ -177,6 +212,21 @@ impl Config {
 
     pub fn set_window_size(&mut self, width: u32, height: u32) {
         self.window_geometry = Some(format!("{width}x{height}+0+0"));
+    }
+
+    /// The LED layout of zone `zone` of `devices[device]`; empty when none
+    /// is set or it does not parse.
+    pub fn layout(&self, devices: &[DeviceInfo], device: usize, zone: u8) -> Vec<u16> {
+        let Some(info) = devices.get(device) else {
+            return Vec::new();
+        };
+        let Some(zone) = info.zones.iter().find(|z| z.id == zone) else {
+            return Vec::new();
+        };
+        self.led_layouts
+            .get(&zone_key(info, zone))
+            .and_then(|text| parse_layout(text))
+            .unwrap_or_default()
     }
 
     /// Hand each device its calibration.

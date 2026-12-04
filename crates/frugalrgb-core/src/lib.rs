@@ -23,4 +23,4 @@ mod types;
 pub mod worker;
 
 pub use controllers::{Controller, DeviceInfo};
-pub use types::{Correction, Error, Mode, Result, Rgb, Zone, ZoneWrite};
+pub use types::{Correction, Error, LedWrite, Mode, Result, Rgb, Zone, ZoneWrite};

@@ -13,7 +13,7 @@ This app was built for my specific hardware. It currently supports:
 | Device | Connection | Notes |
 |--------|-----------|-------|
 | ASRock Polychrome USB (VID `26CE`, PID `01A2`) | USB HID | Tested on ASRock Z890M Riptide. No admin needed. |
-| MSI Mystic Light (VID `1462`, 185-byte protocol) | USB HID | Tested on MSI MPG Z790I EDGE WIFI (PID `7E03`). Per-header zones are also known for MS-7D98 B760 boards (PID `7D98`: JRGB1, JRAINBOW1, JRAINBOW2), untested. Other Mystic Light boards get a single "All Zones" control. No admin needed. |
+| MSI Mystic Light (VID `1462`, 185-byte protocol) | USB HID | Tested on MSI MPG Z790I EDGE WIFI (PID `7E03`). Per-header zones are also known for MS-7D98 B760 boards (PID `7D98`: JRGB1, JRAINBOW1, JRAINBOW2). On both boards the JRAINBOW headers take per-LED colors for the gradient effect, following OpenRGB's direct mode, untested so far. Other Mystic Light boards get a single "All Zones" control. No admin needed. |
 | Gigabyte RGB Fusion 2.0 (VID `048D`, ITE IT5711/IT5702/IT8297/IT8950) | USB HID | Tested on Gigabyte X870E Aorus Master X3D. No admin needed. |
 | ASUS Aura USB (VID `0B05`) | USB HID | Mainboard protocol. Onboard RGB and addressable headers are read from the device's config table. PID `19AF` is supported, `1939` and `18F3` are experimental. No admin needed. |
 | Creative Sound BlasterX Katana (VID `041E`, PID `3247`) | USB HID | Soundbar with 49 LEDs. Static (one color or one per zone), breathing, color cycle and rainbow wave, all run by the soundbar itself. Edits the active device profile, so changes persist on the device like with the official app. No admin needed. |
@@ -37,9 +37,10 @@ If you'd like support for your hardware, [open an issue](../../issues) and attac
 
 - Static color from the color picker (click the color preview), the HSV sliders, the color buttons, or a typed `#RRGGBB` or `R,G,B` value.
 - Breathing, color cycle, rainbow and strobe with adjustable speed. Devices that have the effect built in run it themselves. The others get frames from frugalRGB at 30 fps.
+- **Gradient** on headers that take one color per LED: each fan fades from the zone's color to a second color and back. Type what is on the header in chain order (`16,16,8`, or `4x16` for four fans of 16 LEDs) so the gradient repeats per fan. Gradients are sent from the PC and cannot be saved to the device; turn on Start at login, or run `frugalrgb apply` at login, to bring them back after a power cycle. Other devices show the zone's color.
 - **Per-zone color.** Every RGB zone (Logo, Accent, D_LED1, LED 1 to 8, etc.) is its own row with its own color and checkbox. An unchecked zone is switched off, even when "All Zones" is checked. Uncheck every zone of a device and frugalRGB leaves that device alone.
 - Per-device calibration with three sliders that scale red, green and blue, for LEDs whose white is off.
-- Presets store each zone's color and checkbox, the effect and the speed. The "On start" preset is applied when frugalRGB starts.
+- Presets store each zone's color, gradient end color and checkbox, the effect and the speed. The "On start" preset is applied when frugalRGB starts.
 - Tray icon. A click brings the window up, and its menu loads a preset, switches the LEDs off or quits. The window can close to the tray and start hidden in it.
 - "Off on close" switches the LEDs off when frugalRGB quits.
 - **Start at login.** On Linux this writes an XDG autostart entry to `~/.config/autostart/`. On Windows it puts a shortcut in the Startup folder. When frugalRGB runs as administrator, the shortcut starts a scheduled task that brings the app up elevated at login without a UAC prompt, which RAM RGB needs. Windows Defender may flag the creation of that task.

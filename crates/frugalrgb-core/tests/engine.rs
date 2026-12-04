@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 
 use frugalrgb_core::engine::{self, Card, DevicePlan};
-use frugalrgb_core::{Controller, Correction, DeviceInfo, Mode, Result, Rgb, Zone, ZoneWrite};
+use frugalrgb_core::{Controller, Correction, DeviceInfo, LedWrite, Mode, Result, Rgb, Zone, ZoneWrite};
 
 const ORANGE: Rgb = [255, 128, 0];
 const BLUE: Rgb = [0, 0, 255];
@@ -12,6 +12,7 @@ const BLUE: Rgb = [0, 0, 255];
 enum Call {
     Mode(Mode, u8),
     Zones(Vec<ZoneWrite>),
+    Leds(Vec<ZoneWrite>, Vec<LedWrite>),
 }
 
 struct Fake {
@@ -42,6 +43,10 @@ impl Controller for Fake {
         self.calls.lock().unwrap().push(Call::Zones(zones.to_vec()));
         Ok(())
     }
+    fn write_leds(&mut self, zones: &[ZoneWrite], leds: &[LedWrite]) -> Result<()> {
+        self.calls.lock().unwrap().push(Call::Leds(zones.to_vec(), leds.to_vec()));
+        Ok(())
+    }
 }
 
 fn multi_zone(hardware: bool) -> (Box<dyn Controller>, Arc<Mutex<Vec<Call>>>) {
@@ -55,7 +60,7 @@ fn multi_zone(hardware: bool) -> (Box<dyn Controller>, Arc<Mutex<Vec<Call>>>) {
 }
 
 fn card(device: usize, zone: u8, enabled: bool, color: Rgb) -> Card {
-    Card { device, zone, enabled, color }
+    Card { device, zone, enabled, color, end: color }
 }
 
 #[test]
@@ -67,10 +72,7 @@ fn unchecked_zone_is_off_even_when_all_zones_is_checked() {
     );
     assert_eq!(
         plans,
-        [DevicePlan {
-            device: 0,
-            zones: vec![ZoneWrite::lit(0, ORANGE), ZoneWrite::lit(1, ORANGE), ZoneWrite::off(2)],
-        }]
+        [DevicePlan::new(0, vec![ZoneWrite::lit(0, ORANGE), ZoneWrite::lit(1, ORANGE), ZoneWrite::off(2)])]
     );
 }
 
@@ -102,7 +104,7 @@ fn device_with_nothing_checked_is_left_alone() {
         &[card(0, 0, false, ORANGE), card(0, 1, false, ORANGE), card(1, 0, true, ORANGE)],
         &DeviceInfo::all(&controllers),
     );
-    assert_eq!(plans, [DevicePlan { device: 1, zones: vec![ZoneWrite::lit(0, ORANGE)] }]);
+    assert_eq!(plans, [DevicePlan::new(1, vec![ZoneWrite::lit(0, ORANGE)])]);
 }
 
 #[test]
@@ -123,7 +125,7 @@ fn apply_sets_the_mode_once_then_writes_the_zones() {
     let (ctrl, calls) = multi_zone(true);
     let mut controllers = vec![ctrl];
     let zones = vec![ZoneWrite::lit(0, ORANGE), ZoneWrite::off(2)];
-    let plans = [DevicePlan { device: 0, zones: zones.clone() }];
+    let plans = [DevicePlan::new(0, zones.clone())];
 
     let failures = engine::apply(&mut controllers, Mode::ColorCycle, 2.7, &plans);
 
@@ -147,8 +149,8 @@ fn turn_off_blacks_out_every_zone_in_off_mode() {
 fn only_devices_without_the_effect_in_hardware_need_the_software_loop() {
     let controllers = vec![multi_zone(true).0, multi_zone(false).0];
     let plans = [
-        DevicePlan { device: 0, zones: vec![ZoneWrite::lit(0, ORANGE)] },
-        DevicePlan { device: 1, zones: vec![ZoneWrite::lit(0, ORANGE)] },
+        DevicePlan::new(0, vec![ZoneWrite::lit(0, ORANGE)]),
+        DevicePlan::new(1, vec![ZoneWrite::lit(0, ORANGE)]),
     ];
     let software = engine::software_plans(&controllers, Mode::Breathing, &plans);
     assert_eq!(software.iter().map(|p| p.device).collect::<Vec<_>>(), [1]);
@@ -194,6 +196,89 @@ fn device_test_paints_every_zone_of_a_device_without_an_all_zone() {
     assert_eq!(first, Call::Zones(vec![ZoneWrite::lit(0, [255, 0, 0]), ZoneWrite::lit(1, [255, 0, 0])]));
 }
 
+const BLACK: Rgb = [0, 0, 0];
+const WHITE: Rgb = [255, 255, 255];
+
+#[test]
+fn a_gradient_run_fades_to_its_end_colour_in_the_middle_and_back() {
+    assert_eq!(engine::gradient(BLACK, WHITE, &[4], 100), [BLACK, [128; 3], WHITE, [128; 3]]);
+}
+
+#[test]
+fn a_gradient_repeats_per_fan_and_stops_at_the_zone_capacity() {
+    let leds = engine::gradient(BLACK, WHITE, &[2, 2, 2], 5);
+    assert_eq!(leds, [BLACK, WHITE, BLACK, WHITE, BLACK]);
+}
+
+#[test]
+fn a_gradient_without_a_layout_spans_the_default_run() {
+    let leds = engine::gradient(BLACK, WHITE, &[], 1000);
+    assert_eq!(leds.len(), usize::from(engine::DEFAULT_RUN));
+    assert_eq!(leds[usize::from(engine::DEFAULT_RUN) / 2], WHITE);
+}
+
+/// A board with an all-zones card, a one-colour header and a 60-LED one.
+fn per_led_board() -> (Box<dyn Controller>, Arc<Mutex<Vec<Call>>>) {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let fake = Fake {
+        zones: vec![Zone::all(0, "All Zones"), Zone::new(1, "JRGB"), Zone::new(2, "JRAINBOW").addressable(60)],
+        hardware: true,
+        calls: Arc::clone(&calls),
+    };
+    (Box::new(fake), calls)
+}
+
+#[test]
+fn gradients_move_lit_per_led_zones_out_of_the_uniform_writes() {
+    let (ctrl, _) = per_led_board();
+    let controllers = vec![ctrl];
+    let devices = DeviceInfo::all(&controllers);
+    let mut cards = [card(0, 0, false, BLACK), card(0, 1, true, ORANGE), card(0, 2, true, BLACK)];
+    cards[2].end = WHITE;
+    let mut plans = engine::resolve(&cards, &devices);
+
+    engine::gradients(&mut plans, &cards, &devices, |device, zone| {
+        assert_eq!((device, zone), (0, 2));
+        vec![4, 4]
+    });
+
+    assert_eq!(plans[0].zones, [ZoneWrite::off(0), ZoneWrite::lit(1, ORANGE)]);
+    assert_eq!(plans[0].leds, [LedWrite { zone: 2, leds: engine::gradient(BLACK, WHITE, &[4, 4], 60) }]);
+}
+
+#[test]
+fn a_dark_per_led_zone_stays_a_dark_uniform_write() {
+    let (ctrl, _) = per_led_board();
+    let controllers = vec![ctrl];
+    let devices = DeviceInfo::all(&controllers);
+    let cards = [card(0, 1, true, ORANGE), card(0, 2, false, BLACK)];
+    let mut plans = engine::resolve(&cards, &devices);
+    engine::gradients(&mut plans, &cards, &devices, |_, _| Vec::new());
+    assert_eq!(plans[0].zones, [ZoneWrite::lit(1, ORANGE), ZoneWrite::off(2)]);
+    assert!(plans[0].leds.is_empty());
+}
+
+#[test]
+fn gradient_apply_writes_leds_or_falls_back_to_static() {
+    let (board, board_calls) = per_led_board();
+    let (plain, plain_calls) = multi_zone(true);
+    let mut controllers = vec![board, plain];
+    let leds = vec![LedWrite { zone: 2, leds: vec![ORANGE; 3] }];
+    let plans = [
+        DevicePlan { device: 0, zones: vec![ZoneWrite::lit(1, BLUE)], leds: leds.clone() },
+        DevicePlan::new(1, vec![ZoneWrite::lit(1, BLUE)]),
+    ];
+
+    let failures = engine::apply(&mut controllers, Mode::Gradient, 1.0, &plans);
+
+    assert!(failures.is_empty());
+    assert_eq!(*board_calls.lock().unwrap(), [Call::Leds(vec![ZoneWrite::lit(1, BLUE)], leds)]);
+    assert_eq!(
+        *plain_calls.lock().unwrap(),
+        [Call::Mode(Mode::Static, 1), Call::Zones(vec![ZoneWrite::lit(1, BLUE)])]
+    );
+}
+
 mod worker {
     use std::sync::mpsc;
     use std::time::Duration;
@@ -202,7 +287,7 @@ mod worker {
     use frugalrgb_core::worker::{Command, Event, Worker};
 
     fn plan(zones: Vec<ZoneWrite>) -> Vec<DevicePlan> {
-        vec![DevicePlan { device: 0, zones }]
+        vec![DevicePlan::new(0, zones)]
     }
 
     #[test]

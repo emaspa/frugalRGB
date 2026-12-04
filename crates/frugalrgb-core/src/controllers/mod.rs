@@ -1,7 +1,7 @@
 //! One module per device family. Each controller owns its transport and
 //! turns [`ZoneWrite`]s into that device's packets.
 
-use crate::{Correction, Error, Mode, Result, Zone, ZoneWrite};
+use crate::{Correction, Error, LedWrite, Mode, Result, Zone, ZoneWrite};
 
 pub mod asrock;
 pub mod aura;
@@ -64,6 +64,15 @@ pub trait Controller: Send {
     /// Write zone states in order and commit them. A zone with no colour is
     /// driven dark even when the active mode ignores colours.
     fn write_zones(&mut self, zones: &[ZoneWrite]) -> Result<()>;
+
+    /// Light zones LED by LED and commit them. Each zone in `leds` takes
+    /// its own colours; the zones in `zones` are lit steadily in one colour
+    /// (or dark), as [`write_zones`](Self::write_zones) in static mode would.
+    /// Only devices with addressable zones ([`Zone::leds`]) can do this.
+    fn write_leds(&mut self, zones: &[ZoneWrite], leds: &[LedWrite]) -> Result<()> {
+        let _ = (zones, leds);
+        Err(Error::Unsupported("per-LED colours"))
+    }
 
     /// Set the mode, then write and commit the zones.
     fn apply(&mut self, mode: Mode, speed: u8, zones: &[ZoneWrite]) -> Result<()> {

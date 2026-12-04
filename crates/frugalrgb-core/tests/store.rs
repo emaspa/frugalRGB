@@ -153,3 +153,46 @@ fn window_size_comes_from_the_geometry_the_python_app_wrote() {
     let config: Config = serde_json::from_str(r#"{"window_geometry": "1x1+0+0"}"#).unwrap();
     assert_eq!(config.window_size(), None);
 }
+
+#[test]
+fn led_layouts_parse_as_led_counts_in_chain_order() {
+    assert_eq!(store::parse_layout("16,16,8"), Some(vec![16, 16, 8]));
+    assert_eq!(store::parse_layout(" 4x16 "), Some(vec![16; 4]));
+    assert_eq!(store::parse_layout("2X12, 8"), Some(vec![12, 12, 8]));
+    assert_eq!(store::parse_layout(""), Some(vec![]));
+    for bad in ["0", "16,,x", "abc", "3x0", "-4", "2x"] {
+        assert_eq!(store::parse_layout(bad), None, "{bad}");
+    }
+    assert_eq!(store::parse_layout("100x100"), None, "longer than any header");
+}
+
+#[test]
+fn a_zone_layout_is_found_by_its_zone_key() {
+    let devices = devices();
+    let mut config = Config::default();
+    config.led_layouts.insert("Board|Logo".into(), "2x16".into());
+    config.led_layouts.insert("Board|Accent".into(), "nonsense".into());
+    assert_eq!(config.layout(&devices, 0, 1), [16, 16]);
+    assert!(config.layout(&devices, 0, 2).is_empty(), "malformed text is no layout");
+    assert!(config.layout(&devices, 1, 0).is_empty());
+
+    let text = serde_json::to_string(&config).unwrap();
+    assert_eq!(serde_json::from_str::<Config>(&text).unwrap(), config);
+    assert!(!serde_json::to_string(&Config::default()).unwrap().contains("led_layouts"));
+}
+
+#[test]
+fn a_zone_without_a_saved_end_colour_fades_to_its_own_colour() {
+    let presets = presets();
+    let cards = presets["Zebra"].cards(&devices());
+    assert!(cards.iter().all(|c| c.end == c.color));
+
+    let with_end: Presets = serde_json::from_str(
+        r#"{"G": {"color": [1, 2, 3], "effect": "gradient",
+             "devices": {"Board|Logo": {"enabled": true, "color": [0, 0, 255], "end": [255, 0, 0]}}}}"#,
+    )
+    .unwrap();
+    assert_eq!(with_end["G"].mode(), Mode::Gradient);
+    let logo = with_end["G"].cards(&devices())[1];
+    assert_eq!((logo.color, logo.end), ([0, 0, 255], [255, 0, 0]));
+}

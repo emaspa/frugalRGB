@@ -49,15 +49,23 @@ fn open_link(index: i32) {
     }
 }
 
-/// Effect names as shown, in menu order.
-const EFFECTS: [(&str, Mode); 6] = [
+/// Effect names as shown, in menu order. Gradient is only offered when a
+/// device has a zone that takes per-LED colours.
+const EFFECTS: [(&str, Mode); 7] = [
     ("Static", Mode::Static),
     ("Breathing", Mode::Breathing),
     ("Color Cycle", Mode::ColorCycle),
     ("Rainbow", Mode::Rainbow),
     ("Strobe", Mode::Strobe),
+    ("Gradient", Mode::Gradient),
     ("Off", Mode::Off),
 ];
+
+/// The effects to offer for these devices.
+fn effects_for(devices: &[DeviceInfo]) -> Vec<(&'static str, Mode)> {
+    let per_led = devices.iter().any(|d| d.zones.iter().any(|z| z.leds > 0));
+    EFFECTS.into_iter().filter(|(_, mode)| *mode != Mode::Gradient || per_led).collect()
+}
 
 fn rgb(color: Color) -> Rgb {
     [color.red(), color.green(), color.blue()]
@@ -294,6 +302,8 @@ struct App {
     facts: Vec<Vec<(&'static str, String)>>,
     /// The memory's bus, which a diagnostics report scans.
     smbus: Option<SharedBus>,
+    /// The effects menu, in order.
+    effects: Vec<(&'static str, Mode)>,
     /// The device and zone behind each row of the zone list.
     card_zones: Vec<(usize, u8)>,
     cards: Rc<VecModel<ZoneCard>>,
@@ -319,7 +329,7 @@ impl App {
 
     fn mode(&self) -> Mode {
         let index = usize::try_from(self.window().get_effect_index()).unwrap_or(0);
-        EFFECTS.get(index).map_or(Mode::Static, |(_, mode)| *mode)
+        self.effects.get(index).map_or(Mode::Static, |(_, mode)| *mode)
     }
 
     fn brush(&self) -> Rgb {
@@ -340,7 +350,13 @@ impl App {
         self.cards
             .iter()
             .zip(&self.card_zones)
-            .map(|(row, &(device, zone))| Card { device, zone, enabled: row.enabled, color: rgb(row.color) })
+            .map(|(row, &(device, zone))| Card {
+                device,
+                zone,
+                enabled: row.enabled,
+                color: rgb(row.color),
+                end: rgb(row.end),
+            })
             .collect()
     }
 
@@ -350,7 +366,12 @@ impl App {
         if mode == Mode::Off {
             return self.send(Command::Off);
         }
-        let plans = engine::resolve(&self.engine_cards(), &self.devices);
+        let cards = self.engine_cards();
+        let mut plans = engine::resolve(&cards, &self.devices);
+        if mode == Mode::Gradient {
+            let layout = |device, zone| self.config.layout(&self.devices, device, zone);
+            engine::gradients(&mut plans, &cards, &self.devices, layout);
+        }
         log::info!("Applying: effect={} devices={}", mode.effect_name(), plans.len());
         self.send(Command::Apply { mode, speed: f64::from(self.window().get_speed()), plans });
     }
@@ -374,6 +395,35 @@ impl App {
             change(&mut row);
             self.cards.set_row_data(index, row);
         }
+    }
+
+    /// The user typed what is plugged into a per-LED zone. It is a fact
+    /// about the PC, not a look, so it goes to the config, not a preset.
+    fn layout_edited(&mut self, index: i32, text: &str) {
+        let Some(&(device, zone)) = usize::try_from(index).ok().and_then(|i| self.card_zones.get(i)) else {
+            return;
+        };
+        let Some(info) = self.devices.get(device) else { return };
+        let Some(zone) = info.zones.iter().find(|z| z.id == zone) else { return };
+        // Keep the row in step, so a redrawn row shows what was typed
+        self.update_card(index, |row| row.layout = text.into());
+
+        let Some(runs) = store::parse_layout(text) else {
+            return self.status("LED counts look like 16,16,8 or 4x16");
+        };
+        let total: u32 = runs.iter().map(|&r| u32::from(r)).sum();
+        if total > u32::from(zone.leds) {
+            self.status(format!("{} takes at most {} LEDs; the rest stay dark", zone.name, zone.leds));
+        } else {
+            self.status(SharedString::new());
+        }
+        let key = store::zone_key(info, zone);
+        if text.trim().is_empty() {
+            self.config.led_layouts.shift_remove(&key);
+        } else {
+            self.config.led_layouts.insert(key, text.trim().to_string());
+        }
+        self.save_config();
     }
 
     // -- Calibration --
@@ -428,13 +478,14 @@ impl App {
         let window = self.window();
 
         let mode = preset.mode();
-        window.set_effect_index(EFFECTS.iter().position(|(_, m)| *m == mode).unwrap_or(0) as i32);
+        window.set_effect_index(self.effects.iter().position(|(_, m)| *m == mode).unwrap_or(0) as i32);
         window.set_speed(preset.speed() as f32);
 
         for (row, card) in preset.cards(&self.devices).into_iter().enumerate() {
             if let Some(mut data) = self.cards.row_data(row) {
                 data.enabled = card.enabled;
                 data.color = color(card.color);
+                data.end = color(card.end);
                 self.cards.set_row_data(row, data);
             }
         }
@@ -469,9 +520,11 @@ impl App {
             .filter_map(|(row, &(device, zone))| {
                 let info = self.devices.get(device)?;
                 let zone = info.zones.iter().find(|z| z.id == zone)?;
+                // Only zones that can show a gradient keep an end colour
+                let end = (zone.leds > 0).then(|| rgb(row.end));
                 Some((
                     store::zone_key(info, zone),
-                    ZoneState { enabled: row.enabled, color: Some(rgb(row.color)) },
+                    ZoneState { enabled: row.enabled, color: Some(rgb(row.color)), end },
                 ))
             })
             .collect();
@@ -661,7 +714,8 @@ pub fn run() -> Result<(), String> {
     let window = MainWindow::new().map_err(fail)?;
     window.set_app_icon(app_icon(256));
     window.set_version(concat!("v", env!("CARGO_PKG_VERSION")).into());
-    window.set_effects(strings(EFFECTS.iter().map(|(name, _)| *name)));
+    let effects = effects_for(&devices);
+    window.set_effects(strings(effects.iter().map(|(name, _)| *name)));
     window.set_devices(strings(devices.iter().map(|d| d.name.as_str())));
     window.set_no_devices_hint(
         if cfg!(windows) {
@@ -691,12 +745,16 @@ pub fn run() -> Result<(), String> {
     for (index, device) in devices.iter().enumerate() {
         for (position, zone) in device.zones.iter().enumerate() {
             card_zones.push((index, zone.id));
+            let layout = config.led_layouts.get(&store::zone_key(device, zone)).cloned().unwrap_or_default();
             rows.push(ZoneCard {
                 device: device.name.as_str().into(),
                 zone: zone.name.as_str().into(),
                 header: position == 0,
                 enabled: true,
                 color: Color::from_rgb_u8(255, 255, 255),
+                addressable: zone.leds > 0,
+                end: Color::from_rgb_u8(255, 255, 255),
+                layout: layout.into(),
             });
         }
     }
@@ -725,6 +783,7 @@ pub fn run() -> Result<(), String> {
         devices,
         facts,
         smbus,
+        effects,
         card_zones,
         cards,
         config,
@@ -753,6 +812,14 @@ pub fn run() -> Result<(), String> {
             row.enabled = true;
         });
     });
+    on!(on_card_end_painted, |app, index| {
+        let shade = app.window().get_brush();
+        app.update_card(index, |row| {
+            row.end = shade;
+            row.enabled = true;
+        });
+    });
+    on!(on_card_layout_edited, |app, index, text| app.layout_edited(index, &text));
     on!(on_brush_picked, |app| app.paint_checked());
     on!(on_hex_entered, |app, text| match parse_color(&text) {
         Some(shade) => {
