@@ -299,6 +299,12 @@ impl Controller for EneV2 {
     fn save(&mut self) -> Result<()> {
         write_register(&mut *lock(&self.bus)?, self.addr, REG_APPLY, SAVE)
     }
+
+    /// A gradient is static mode with a colour per LED, which flash holds
+    /// like any other static look.
+    fn saves(&self, mode: Mode) -> bool {
+        !mode.is_animated() || self.hardware_animates(mode)
+    }
 }
 
 /// Find ENE AUDA-series DDR5 DIMMs on the chipset SMBus.
@@ -501,6 +507,14 @@ mod tests {
         }
         writes.push((REG_APPLY, APPLY));
         writes
+    }
+
+    #[test]
+    fn a_ddr5_stick_can_store_its_gradient() {
+        let (bus, _) = chip(4);
+        let stick = EneV2::ddr5(bus, 0x70, 0).unwrap();
+        let saves = crate::DeviceInfo::of(&stick).saves;
+        assert!(saves.contains(&Mode::Gradient) && saves.contains(&Mode::Static));
     }
 
     #[test]
