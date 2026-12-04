@@ -17,13 +17,18 @@
 //! Palette entries are 4 bytes: `[alpha, blue, green, red]`. The bar has 49
 //! LEDs addressed through 7 groups of 7. Sets are acknowledged with an 0x02
 //! frame carrying result code 0x00; gets are answered with an echo frame.
+//!
+//! The pattern names a palette slot for each LED, so the static type can
+//! show a gradient: its colours are folded into the seven slots mood mode
+//! uses (2-8), as no more slots are known to exist. Like every write here,
+//! a gradient is stored in the active profile.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use super::Controller;
 use crate::transport::HidTransport;
-use crate::{Correction, Error, Mode, Result, Rgb, Zone, ZoneWrite};
+use crate::{Correction, Error, LedWrite, Mode, Result, Rgb, Zone, ZoneWrite};
 
 pub const VID: u16 = 0x041E;
 pub const PID: u16 = 0x3247;
@@ -66,13 +71,19 @@ const RAINBOW_PALETTE: [u8; 28] = [
     0xFF, 0xFF, 0x00, 0x8B, // violet
 ];
 
-const MODES: [Mode; 5] = [
+const MODES: [Mode; 6] = [
     Mode::Off,
     Mode::Static,
     Mode::Breathing,
     Mode::ColorCycle,
     Mode::Rainbow,
+    Mode::Gradient,
 ];
+
+/// LEDs per group zone.
+const GROUP_LEDS: usize = NUM_LEDS / NUM_GROUPS;
+/// The palette slots a gradient is folded into: mood mode's.
+const GRADIENT_SLOTS: [u8; 7] = [2, 3, 4, 5, 6, 7, 8];
 
 const REPLY_WINDOW: Duration = Duration::from_secs(1);
 const READ_TIMEOUT_MS: i32 = 500;
@@ -105,7 +116,9 @@ impl Katana {
     /// the soundbar's command interface.
     pub fn probe(dev: Box<dyn HidTransport>) -> Result<Option<Self>> {
         let mut zones = vec![Zone::all(0, "All Zones")];
-        zones.extend((1..=NUM_GROUPS as u8).map(|z| Zone::new(z, format!("Zone {z}"))));
+        // Every LED has a group card on top of "All Zones", so the groups
+        // are where a gradient shows
+        zones.extend((1..=NUM_GROUPS as u8).map(|z| Zone::new(z, format!("Zone {z}")).addressable(GROUP_LEDS as u16)));
 
         let mut katana = Katana {
             dev,
@@ -230,15 +243,22 @@ impl Katana {
 
     /// `groups`: palette slot per LED group, expanded to all 49 LEDs.
     fn write_pattern(&mut self, ptype: u8, groups: [u8; NUM_GROUPS]) -> Result<()> {
-        let mut distinct = groups.to_vec();
+        let mut slots = [0u8; NUM_LEDS];
+        for (led, slot) in slots.iter_mut().enumerate() {
+            *slot = groups[led / GROUP_LEDS];
+        }
+        self.write_led_pattern(ptype, &slots)
+    }
+
+    /// `slots`: palette slot per LED.
+    fn write_led_pattern(&mut self, ptype: u8, slots: &[u8; NUM_LEDS]) -> Result<()> {
+        let mut distinct = slots.to_vec();
         distinct.sort_unstable();
         distinct.dedup();
 
         let mut command = vec![SUB_SET_PATTERN, 0x00, ptype, distinct.len() as u8, 0x00];
-        for slot in groups {
-            command.extend(std::iter::repeat(slot).take(NUM_LEDS / NUM_GROUPS));
-        }
-        self.set_if_changed(Written::Pattern(ptype), &groups, &command)
+        command.extend_from_slice(slots);
+        self.set_if_changed(Written::Pattern(ptype), slots, &command)
     }
 
     fn write_palette(&mut self, ptype: u8, start_slot: u8, entries: &[u8], prefix: u8) -> Result<()> {
@@ -317,6 +337,47 @@ fn palette_entry([r, g, b]: Rgb) -> [u8; 4] {
     [0xFF, b, g, r]
 }
 
+fn distance(a: Rgb, b: Rgb) -> u32 {
+    (0..3).map(|i| (i32::from(a[i]) - i32::from(b[i])).pow(2) as u32).sum()
+}
+
+/// At most `size` colours standing in for `leds`, and the index of each
+/// LED's colour among them. Exact when `leds` has few enough distinct
+/// colours; otherwise the two closest colours are merged (weighted by how
+/// many LEDs show them) until few enough remain.
+fn fold_palette(leds: &[Rgb], size: usize) -> (Vec<Rgb>, Vec<usize>) {
+    let mut colors: Vec<(Rgb, u32)> = Vec::new();
+    for &led in leds {
+        match colors.iter_mut().find(|(c, _)| *c == led) {
+            Some((_, n)) => *n += 1,
+            None => colors.push((led, 1)),
+        }
+    }
+    while colors.len() > size {
+        let mut closest = (0, 1, u32::MAX);
+        for i in 0..colors.len() {
+            for j in i + 1..colors.len() {
+                let d = distance(colors[i].0, colors[j].0);
+                if d < closest.2 {
+                    closest = (i, j, d);
+                }
+            }
+        }
+        let (i, j, _) = closest;
+        let ((a, na), (b, nb)) = (colors[i], colors[j]);
+        let n = na + nb;
+        let mix = |k: usize| ((u32::from(a[k]) * na + u32::from(b[k]) * nb + n / 2) / n) as u8;
+        colors[i] = ([mix(0), mix(1), mix(2)], n);
+        colors.remove(j);
+    }
+    let palette: Vec<Rgb> = colors.into_iter().map(|(c, _)| c).collect();
+    let index = leds
+        .iter()
+        .map(|&led| (0..palette.len()).min_by_key(|&i| distance(palette[i], led)).unwrap_or(0))
+        .collect();
+    (palette, index)
+}
+
 impl Controller for Katana {
     fn facts(&self) -> Vec<(&'static str, String)> {
         vec![("Firmware", self.firmware.clone()), ("Lighting profile", self.profile.to_string())]
@@ -348,6 +409,46 @@ impl Controller for Katana {
         Ok(())
     }
 
+    fn write_leds(&mut self, zones: &[ZoneWrite], leds: &[LedWrite]) -> Result<()> {
+        // "All Zones" first, then the groups on top, as for a static write
+        let mut frame = [[0u8; 3]; NUM_LEDS];
+        let mut ordered: Vec<&ZoneWrite> = zones.iter().filter(|zw| zw.zone == 0).collect();
+        ordered.extend(zones.iter().filter(|zw| zw.zone != 0));
+        for zw in ordered {
+            let color = self.correction.apply(zw.color.unwrap_or([0, 0, 0]));
+            match usize::from(zw.zone) {
+                0 => frame = [color; NUM_LEDS],
+                z if z <= NUM_GROUPS => frame[(z - 1) * GROUP_LEDS..z * GROUP_LEDS].fill(color),
+                _ => {}
+            }
+        }
+        for lw in leds {
+            let z = usize::from(lw.zone);
+            if (1..=NUM_GROUPS).contains(&z) {
+                let group = &mut frame[(z - 1) * GROUP_LEDS..z * GROUP_LEDS];
+                for (led, &color) in group.iter_mut().zip(&lw.leds) {
+                    *led = self.correction.apply(color);
+                }
+            }
+        }
+        for (group, color) in self.zone_colors.iter_mut().enumerate() {
+            *color = frame[group * GROUP_LEDS];
+        }
+
+        let (palette, index) = fold_palette(&frame, GRADIENT_SLOTS.len());
+        let mut slots = [0u8; NUM_LEDS];
+        for (slot, &i) in slots.iter_mut().zip(&index) {
+            *slot = GRADIENT_SLOTS[i];
+        }
+        let mut entries: Vec<u8> = palette.iter().flat_map(|&c| palette_entry(c)).collect();
+        entries.resize(4 * GRADIENT_SLOTS.len(), 0);
+
+        self.write_type(TYPE_STATIC)?;
+        self.write_led_pattern(TYPE_STATIC, &slots)?;
+        self.write_palette(TYPE_STATIC, GRADIENT_SLOTS[0], &entries, 0x00)?;
+        self.write_lights(true)
+    }
+
     fn write_zones(&mut self, zones: &[ZoneWrite]) -> Result<()> {
         for zw in zones {
             // The effect is global here, so a dark zone is a black one
@@ -359,5 +460,134 @@ impl Controller for Katana {
             }
         }
         self.commit()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// Answers the probe, acks every lighting set and records the frames.
+    struct FakeBar {
+        last: Vec<u8>,
+        sent: Arc<Mutex<Vec<Vec<u8>>>>,
+    }
+
+    impl HidTransport for FakeBar {
+        fn write(&mut self, data: &[u8]) -> Result<()> {
+            self.last = data.to_vec();
+            self.sent.lock().unwrap().push(data.to_vec());
+            Ok(())
+        }
+        fn read(&mut self, _: usize, _: i32) -> Result<Vec<u8>> {
+            let (cmd, sub) = (self.last[2], self.last[4]);
+            Ok(if cmd == CMD_SYSINFO {
+                vec![MAGIC, CMD_SYSINFO, 4, b'1', b'.', b'0', 0]
+            } else if sub == SUB_CUR_PROFILE {
+                vec![MAGIC, CMD_LIGHTING, 2, SUB_CUR_PROFILE, 0x02]
+            } else {
+                vec![MAGIC, CMD_ERROR, 3, CMD_LIGHTING, 0x00, sub]
+            })
+        }
+        fn send_feature_report(&mut self, _: &[u8]) -> Result<()> {
+            Ok(())
+        }
+        fn get_feature_report(&mut self, _: u8, _: usize) -> Result<Vec<u8>> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn open() -> (Katana, Arc<Mutex<Vec<Vec<u8>>>>) {
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let bar = FakeBar { last: Vec::new(), sent: Arc::clone(&sent) };
+        let katana = Katana::probe(Box::new(bar)).unwrap().unwrap();
+        sent.lock().unwrap().clear();
+        (katana, sent)
+    }
+
+    /// The data bytes of each lighting frame sent.
+    fn lighting(sent: &Arc<Mutex<Vec<Vec<u8>>>>) -> Vec<Vec<u8>> {
+        std::mem::take(&mut *sent.lock().unwrap())
+            .into_iter()
+            .map(|f| f[4..4 + usize::from(f[3])].to_vec())
+            .collect()
+    }
+
+    const BLACK: Rgb = [0, 0, 0];
+    const WHITE: Rgb = [255, 255, 255];
+
+    /// Black to white and back over a group's seven LEDs.
+    fn ramp() -> Vec<Rgb> {
+        crate::engine::gradient(BLACK, WHITE, &[], GROUP_LEDS)
+    }
+
+    #[test]
+    fn the_groups_take_one_colour_per_led() {
+        let (katana, _) = open();
+        let leds: Vec<u16> = katana.zones().iter().map(|z| z.leds).collect();
+        assert_eq!(leds, [0, 7, 7, 7, 7, 7, 7, 7]);
+        assert!(katana.supported_modes().contains(&Mode::Gradient));
+    }
+
+    #[test]
+    fn a_gradient_maps_each_led_to_a_mood_slot() {
+        let (mut katana, sent) = open();
+        let leds: Vec<LedWrite> = (1..=7).map(|zone| LedWrite { zone, leds: ramp() }).collect();
+        katana.write_leds(&[], &leds).unwrap();
+        let frames = lighting(&sent);
+
+        // Four distinct shades per ramp, the same in every group
+        let shades = [BLACK, [73; 3], [146; 3], [219; 3]];
+        assert_eq!(ramp(), [shades[0], shades[1], shades[2], shades[3], shades[3], shades[2], shades[1]]);
+        let group = [2, 3, 4, 5, 5, 4, 3];
+        let mut pattern = vec![SUB_SET_PATTERN, 0x00, TYPE_STATIC, 4, 0x00];
+        pattern.extend(group.iter().cycle().take(NUM_LEDS));
+        let mut palette = vec![SUB_SET_PARAM, 0x00, TYPE_STATIC, PARAM_PALETTE, 2];
+        palette.extend(shades.iter().flat_map(|&c| palette_entry(c)));
+        palette.extend([0u8; 12]);
+
+        assert_eq!(frames, [vec![SUB_SET_TYPE, 0x02, TYPE_STATIC], pattern, palette, vec![SUB_ONOFF, 0x01]]);
+    }
+
+    #[test]
+    fn many_colours_are_folded_into_seven_slots() {
+        let (mut katana, sent) = open();
+        let leds: Vec<LedWrite> = (1..=7u8)
+            .map(|zone| LedWrite { zone, leds: (0..7u8).map(|i| [zone * 30, i * 36, 0]).collect() })
+            .collect();
+        katana.write_leds(&[], &leds).unwrap();
+        let pattern = lighting(&sent).into_iter().find(|f| f[0] == SUB_SET_PATTERN).unwrap();
+        assert_eq!(pattern[3], 7, "seven distinct slots");
+        assert!(pattern[5..].iter().all(|s| (2..=8).contains(s)));
+        assert_eq!(pattern.len(), 5 + NUM_LEDS);
+    }
+
+    #[test]
+    fn a_uniform_zone_sits_beside_gradient_groups() {
+        let (mut katana, sent) = open();
+        let orange = [255, 128, 0];
+        katana.write_leds(&[ZoneWrite::lit(1, orange)], &[LedWrite { zone: 2, leds: ramp() }]).unwrap();
+        let frames = lighting(&sent);
+        let pattern = frames.iter().find(|f| f[0] == SUB_SET_PATTERN).unwrap();
+        // Group 1 orange, group 2 the ramp, groups 3-7 dark like the ramp's ends
+        assert_eq!(&pattern[5..12], &[2; 7]);
+        assert_eq!(&pattern[12..19], &[3, 4, 5, 6, 6, 5, 4]);
+        assert!(pattern[19..].iter().all(|&s| s == 3));
+    }
+
+    #[test]
+    fn a_static_write_after_a_gradient_restores_solo() {
+        let (mut katana, sent) = open();
+        let leds: Vec<LedWrite> = (1..=7).map(|zone| LedWrite { zone, leds: ramp() }).collect();
+        katana.write_leds(&[], &leds).unwrap();
+        lighting(&sent);
+
+        katana.set_mode(Mode::Static, 3).unwrap();
+        katana.write_zones(&[ZoneWrite::lit(0, WHITE)]).unwrap();
+        let frames = lighting(&sent);
+        let pattern = frames.iter().find(|f| f[0] == SUB_SET_PATTERN).expect("pattern is sent again");
+        assert_eq!(pattern[3], 1);
+        assert!(pattern[5..].iter().all(|&s| s == 1));
     }
 }
