@@ -5,6 +5,12 @@
 //! the Rust controllers run the same scenarios against a transport that
 //! replays those recordings: any write that differs, comes in a different
 //! order, or is missing fails the test.
+//!
+//! Two deliberate departures from the Python app were edited into the MSI
+//! recordings when the board table came over from OpenRGB: the "unknown
+//! board" case moved from PID 0x7B93 (now in the table) to 0x7B92, and the
+//! Z790I EDGE writes use OpenRGB's mixed layout from PID 0x7D03 on (onboard
+//! LED 6 in block 64, JRGB2 in block 134, block 174 left as read).
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
