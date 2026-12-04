@@ -12,13 +12,13 @@ This app was built for my specific hardware. It currently supports:
 
 | Device | Connection | Notes |
 |--------|-----------|-------|
-| ASRock Polychrome USB (VID `26CE`, PID `01A2`) | USB HID | Tested on ASRock Z890M Riptide. No admin needed. |
-| MSI Mystic Light (VID `1462`, 185-byte protocol) | USB HID | Tested on MSI MPG Z790I EDGE WIFI (PID `7E03`). Per-header zones are also known for MS-7D98 B760 boards (PID `7D98`: JRGB1, JRAINBOW1, JRAINBOW2). On both boards the JRAINBOW headers take per-LED colors for the gradient effect, following OpenRGB's direct mode, untested so far. Other Mystic Light boards get a single "All Zones" control. No admin needed. |
-| Gigabyte RGB Fusion 2.0 (VID `048D`, ITE IT5711/IT5702/IT8297/IT8950) | USB HID | Tested on Gigabyte X870E Aorus Master X3D. No admin needed. |
-| ASUS Aura USB (VID `0B05`) | USB HID | Mainboard protocol. Onboard RGB and addressable headers are read from the device's config table. PID `19AF` is supported, `1939` and `18F3` are experimental. No admin needed. |
-| Creative Sound BlasterX Katana (VID `041E`, PID `3247`) | USB HID | Soundbar with 49 LEDs. Static (one color or one per zone), breathing, color cycle and rainbow wave, all run by the soundbar itself. Edits the active device profile, so changes persist on the device like with the official app. No admin needed. |
+| ASRock Polychrome USB (VID `26CE`, PID `01A2`) | USB HID | Tested on ASRock Z890M Riptide. Gradient on the ARGB headers uses OpenRGB's direct mode, which is untested on real boards (OpenRGB included). No admin needed. |
+| MSI Mystic Light (VID `1462`, 185-byte protocol) | USB HID | Tested on MSI MPG Z790I EDGE WIFI (PID `7E03`). Header zones (JRGB, JRAINBOW, JCORSAIR, JPIPE) follow OpenRGB's board table, which covers 96 boards; on the 85 it marks per-LED, the rainbow and Corsair headers also take the gradient effect through OpenRGB's direct mode. Only the Z790I has been tried here. Other Mystic Light boards get a single "All Zones" control. No admin needed. |
+| Gigabyte RGB Fusion 2.0 (VID `048D`, ITE IT5711/IT5702/IT8297/IT8950) | USB HID | Tested on Gigabyte X870E Aorus Master X3D. Gradient on the D_LED headers uses OpenRGB's direct mode, untested here. No admin needed. |
+| ASUS Aura USB (VID `0B05`) | USB HID | Mainboard protocol. Onboard RGB and addressable headers are read from the device's config table. PID `19AF` is supported, `1939` and `18F3` are experimental. Addressable headers take the gradient effect through the direct command, untested here. No admin needed. |
+| Creative Sound BlasterX Katana (VID `041E`, PID `3247`) | USB HID | Soundbar with 49 LEDs. Static (one color or one per zone), breathing, color cycle and rainbow wave, all run by the soundbar itself. Edits the active device profile, so changes persist on the device like with the official app. Gradient runs along each of the seven zones, with at most seven distinct colors on the bar. No admin needed. |
 | ASUS GPU RGB (ENE controller at I2C `0x67`) | NvAPI I2C (Windows), i2c-dev (Linux) | Tested on ASUS TUF RTX 5090. Any ASUS-built NVIDIA card with that controller is picked up. No admin needed (Linux: `i2c` group). |
-| ENE AUDA-series DDR5 RAM (addresses `0x70` to `0x77`) | SMBus (i801/PIIX4) | Tested with KLEVV DDR5 RGB. Needs admin on Windows (kernel-level SMBus access). On Linux the `i2c` group is enough. Intel (i801) and AMD (PIIX4) chipsets. |
+| ENE AUDA-series DDR5 RAM (addresses `0x70` to `0x77`) | SMBus (i801/PIIX4) | Tested with KLEVV DDR5 RGB. Gradient runs along each stick and can be saved to hardware. Needs admin on Windows (kernel-level SMBus access). On Linux the `i2c` group is enough. Intel (i801) and AMD (PIIX4) chipsets. |
 | ENE DDR4 RAM (same addresses, older protocol) | SMBus (i801/PIIX4) | One color per stick. The driver has been in the code since the first release, but I have no report of it on real sticks. Same access rules as DDR5. |
 
 ### About 0.5.0
@@ -200,7 +200,7 @@ Config files are stored in your home directory (`%USERPROFILE%` on Windows):
 
 ### Save to Hardware warning
 
-The Save to Hardware button writes the current color and mode to the device's non-volatile flash memory, so it persists across power cycles and shows before the operating system loads. It is offered for ENE DDR5 RAM and GPU controllers, Gigabyte RGB Fusion 2.0, MSI Mystic Light and ASUS Aura mainboard controllers.
+The Save to Hardware button writes the current color and mode to the device's non-volatile flash memory, so it persists across power cycles and shows before the operating system loads. It is offered for ENE DDR5 RAM and GPU controllers, Gigabyte RGB Fusion 2.0, MSI Mystic Light and ASUS Aura mainboard controllers. The button is greyed out when no device can store the current effect: effects frugalRGB animates from the PC, and gradients on headers that keep one color per zone in flash. Hovering it says why. When only some devices can store the effect, the others are skipped.
 
 > **Use at your own risk.** This operation is known to be unstable on some ENE firmware versions. In rare cases it can soft-lock the RGB controller, making the LEDs unresponsive. Recovery typically requires physically reseating the DIMM. OpenRGB disables this feature by default for the same reason.
 >
