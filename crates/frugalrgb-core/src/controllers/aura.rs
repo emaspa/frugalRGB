@@ -9,11 +9,12 @@
 //! * Zones are not fixed: onboard LEDs, RGB headers and addressable headers
 //!   come from a 60-byte config table the device reports.
 //! * Onboard ("fixed") lighting uses the effect (0x35) and effect-colour
-//!   (0x36) commands; addressable headers use the direct (0x40) command.
+//!   (0x36) commands; addressable headers use the direct (0x40) command,
+//!   which also carries the per-LED colours of the gradient effect.
 
 use super::{hex_rows, Controller};
 use crate::transport::HidTransport;
-use crate::{Correction, Mode, Result, Rgb, Zone, ZoneWrite};
+use crate::{Correction, Error, LedWrite, Mode, Result, Rgb, Zone, ZoneWrite};
 
 pub const VID: u16 = 0x0B05;
 /// The controller on recent boards such as the B760M BTF.
@@ -40,6 +41,12 @@ const MODE_STATIC: u8 = 0x01;
 const MODE_DIRECT: u8 = 0xFF;
 
 const LEDS_PER_PACKET: usize = 0x14;
+/// Direct-packet flag on the last packet of a strip: show the colours.
+const DIRECT_APPLY: u8 = 0x80;
+/// Direct-packet flag: the offset byte counts from LED 256.
+const DIRECT_OFFSET_HIGH: u8 = 0x10;
+/// Longest strip an addressable header takes, as in OpenRGB.
+const MAX_ADDRESSABLE_LEDS: u16 = 500;
 /// Effect-colour packets carry a 16-bit LED mask.
 const MAX_ONBOARD_LEDS: usize = 16;
 /// Addressable headers don't report their strip length. Fill this many
@@ -53,6 +60,17 @@ const MODES: [Mode; 6] = [
     Mode::Strobe,
     Mode::ColorCycle,
     Mode::Rainbow,
+];
+
+/// With an addressable header the gradient effect is on offer as well.
+const PER_LED_MODES: [Mode; 7] = [
+    Mode::Off,
+    Mode::Static,
+    Mode::Breathing,
+    Mode::Strobe,
+    Mode::ColorCycle,
+    Mode::Rainbow,
+    Mode::Gradient,
 ];
 
 fn mode_value(mode: Mode) -> u8 {
@@ -86,6 +104,8 @@ struct Channel {
     effect: u8,
     /// Device number in direct packets.
     direct: u8,
+    /// LEDs a solid colour covers. On addressable headers this grows to
+    /// the longest gradient shown, so a later colour covers all of it.
     num_leds: usize,
     start_led: usize,
 }
@@ -119,6 +139,9 @@ pub struct Aura {
     /// Whether the channels are already in direct mode for the software
     /// effect running now, so that frames only need to stream LED data.
     direct_armed: bool,
+    /// A gradient is on the headers. It lives only in direct mode, so it
+    /// cannot be saved.
+    gradient_shown: bool,
 }
 
 impl Aura {
@@ -143,6 +166,7 @@ impl Aura {
             pending: ChannelColors::default(),
             applied: ChannelColors::default(),
             direct_armed: false,
+            gradient_shown: false,
         };
 
         aura.firmware = aura.read_firmware()?;
@@ -162,7 +186,11 @@ impl Aura {
                     format!("Addressable Header {header}")
                 }
             };
-            aura.zones.push(Zone::new(i as u8 + 1, zone_name));
+            let zone = Zone::new(i as u8 + 1, zone_name);
+            aura.zones.push(match channel.kind {
+                Kind::Fixed => zone,
+                Kind::Addressable => zone.addressable(MAX_ADDRESSABLE_LEDS),
+            });
         }
         Ok(aura)
     }
@@ -303,23 +331,30 @@ impl Aura {
         self.write(&packet)
     }
 
-    /// Paint `count` LEDs of one direct device, 20 per packet. The last
-    /// packet carries the apply flag.
+    /// Paint `count` LEDs of one direct device in one colour.
     fn send_direct(&mut self, device: u8, color: Rgb, count: usize) -> Result<()> {
-        let mut offset = 0;
-        loop {
-            let sent = LEDS_PER_PACKET.min(count - offset);
-            let last = offset + sent >= count;
-            let mut packet = vec![CMD_DIRECT, if last { 0x80 } else { 0x00 } | device, offset as u8, sent as u8];
-            for _ in 0..sent {
-                packet.extend_from_slice(&color);
+        self.send_direct_leds(device, &vec![color; count])
+    }
+
+    /// Paint the LEDs of one direct device from the first on, 20 per
+    /// packet. The last packet carries the apply flag; past LED 255 the
+    /// offset counts from 256 and says so with a flag.
+    fn send_direct_leds(&mut self, device: u8, leds: &[Rgb]) -> Result<()> {
+        let chunks: Vec<&[Rgb]> = leds.chunks(LEDS_PER_PACKET).collect();
+        for (index, chunk) in chunks.iter().enumerate() {
+            let start = index * LEDS_PER_PACKET;
+            let mut command = device;
+            if start > 0xFF {
+                command |= DIRECT_OFFSET_HIGH;
             }
+            if index + 1 == chunks.len() {
+                command |= DIRECT_APPLY;
+            }
+            let mut packet = vec![CMD_DIRECT, command, (start & 0xFF) as u8, chunk.len() as u8];
+            packet.extend(chunk.iter().flatten());
             self.write(&packet)?;
-            offset += sent;
-            if last {
-                return Ok(());
-            }
         }
+        Ok(())
     }
 
     fn send_commit(&mut self) -> Result<()> {
@@ -411,7 +446,11 @@ impl Controller for Aura {
     }
 
     fn supported_modes(&self) -> &'static [Mode] {
-        &MODES
+        if self.channels.iter().any(|c| c.kind == Kind::Addressable) {
+            &PER_LED_MODES
+        } else {
+            &MODES
+        }
     }
 
     fn hardware_animates(&self, mode: Mode) -> bool {
@@ -447,6 +486,7 @@ impl Controller for Aura {
         }
 
         let colors = std::mem::take(&mut self.pending.0);
+        self.gradient_shown = false;
         if software_animated(self.mode) {
             // One frame of a software effect. No commit: that is a flash
             // write and must not run thirty times a second.
@@ -462,13 +502,65 @@ impl Controller for Aura {
         Ok(())
     }
 
+    /// Steady zones go out as in static mode; each gradient header is put in
+    /// direct mode and gets its LEDs. One commit ends the write.
+    fn write_leds(&mut self, zones: &[ZoneWrite], leds: &[LedWrite]) -> Result<()> {
+        let mut steady = ChannelColors::default();
+        for zw in zones {
+            let color = self.correction.apply(zw.color.unwrap_or([0, 0, 0]));
+            match usize::from(zw.zone) {
+                0 => (0..self.channels.len()).for_each(|idx| steady.set(idx, color)),
+                zone if zone <= self.channels.len() => steady.set(zone - 1, color),
+                _ => {}
+            }
+        }
+
+        let mut strips: Vec<(usize, Vec<Rgb>)> = Vec::new();
+        for lw in leds {
+            let Some(idx) = usize::from(lw.zone).checked_sub(1) else { continue };
+            if self.channels.get(idx).is_none_or(|c| c.kind != Kind::Addressable) {
+                continue;
+            }
+            let mut colors: Vec<Rgb> = lw
+                .leds
+                .iter()
+                .take(usize::from(MAX_ADDRESSABLE_LEDS))
+                .map(|&c| self.correction.apply(c))
+                .collect();
+            // LEDs a solid colour lit before go dark rather than keep it
+            colors.resize(colors.len().max(self.channels[idx].num_leds), [0, 0, 0]);
+            steady.0.retain(|(channel, _)| *channel != idx);
+            strips.push((idx, colors));
+        }
+
+        self.pending.0.clear();
+        self.direct_armed = false;
+        self.apply_channels(&steady.0, MODE_STATIC, false)?;
+        for (idx, colors) in &strips {
+            let (effect, direct) = (self.channels[*idx].effect, self.channels[*idx].direct);
+            self.send_effect(effect, MODE_DIRECT, false)?;
+            self.send_direct_leds(direct, colors)?;
+            self.channels[*idx].num_leds = colors.len();
+        }
+        self.send_commit()?;
+        for (idx, color) in steady.0 {
+            self.applied.set(idx, color);
+        }
+        self.gradient_shown = !strips.is_empty();
+        Ok(())
+    }
+
     fn supports_save(&self) -> bool {
         true
     }
 
     /// Store the last applied colours as the boot effect. A software effect
-    /// cannot live in the device, so its colour is stored as static.
+    /// cannot live in the device, so its colour is stored as static. A
+    /// gradient cannot either, and storing anything would end it.
     fn save(&mut self) -> Result<()> {
+        if self.gradient_shown {
+            return Err(Error::Unsupported("saving a gradient to hardware"));
+        }
         let mode = if software_animated(self.mode) { Mode::Static } else { self.mode };
         let colors = self.applied.0.clone();
         if colors.is_empty() {
@@ -477,5 +569,137 @@ impl Controller for Aura {
         self.direct_armed = false;
         self.apply_channels(&colors, mode_value(mode), true)?;
         self.send_commit()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+
+    /// Answers the firmware and config requests, records every report sent.
+    struct FakeBoard {
+        replies: VecDeque<Vec<u8>>,
+        sent: Arc<Mutex<Vec<Vec<u8>>>>,
+    }
+
+    impl HidTransport for FakeBoard {
+        fn write(&mut self, data: &[u8]) -> Result<()> {
+            self.sent.lock().unwrap().push(data.to_vec());
+            Ok(())
+        }
+        fn read(&mut self, _: usize, _: i32) -> Result<Vec<u8>> {
+            Ok(self.replies.pop_front().unwrap_or_default())
+        }
+        fn send_feature_report(&mut self, _: &[u8]) -> Result<()> {
+            Ok(())
+        }
+        fn get_feature_report(&mut self, _: u8, _: usize) -> Result<Vec<u8>> {
+            Ok(Vec::new())
+        }
+    }
+
+    const BLUE: Rgb = [0, 0, 255];
+
+    /// A board with three onboard LEDs and two addressable headers.
+    fn open() -> (Aura, Arc<Mutex<Vec<Vec<u8>>>>) {
+        let mut firmware = vec![PREFIX, REPLY_FIRMWARE];
+        firmware.extend(b"AULA3-AR32-0207");
+        let mut config = vec![PREFIX, REPLY_CONFIG, 0, 0];
+        let mut table = [0u8; 60];
+        table[0x02] = 2;
+        table[0x1B] = 3;
+        config.extend(table);
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let dev = FakeBoard { replies: VecDeque::from([firmware, config]), sent: Arc::clone(&sent) };
+        let aura = Aura::new(Box::new(dev), 0x19AF, "AURA LED Controller").unwrap();
+        sent.lock().unwrap().clear();
+        (aura, sent)
+    }
+
+    fn take(sent: &Arc<Mutex<Vec<Vec<u8>>>>) -> Vec<Vec<u8>> {
+        std::mem::take(&mut *sent.lock().unwrap())
+    }
+
+    /// The command bytes of a report, after the 0xEC prefix.
+    fn head(report: &[u8], n: usize) -> &[u8] {
+        &report[1..1 + n]
+    }
+
+    fn rainbow(n: usize) -> Vec<Rgb> {
+        (0..n).map(|i| [i as u8, 255 - i as u8, 7]).collect()
+    }
+
+    #[test]
+    fn addressable_headers_take_per_led_colours() {
+        let (aura, _) = open();
+        let leds: Vec<(&str, u16)> = aura.zones().iter().map(|z| (z.name.as_str(), z.leds)).collect();
+        assert_eq!(
+            leds,
+            [("All Zones", 0), ("Onboard RGB", 0), ("Addressable Header 1", 500), ("Addressable Header 2", 500)]
+        );
+        assert!(aura.supported_modes().contains(&Mode::Gradient));
+    }
+
+    #[test]
+    fn a_gradient_goes_out_as_direct_frames_next_to_static_zones() {
+        let (mut aura, sent) = open();
+        let strip = rainbow(25);
+        aura.write_leds(&[ZoneWrite::lit(1, BLUE), ZoneWrite::off(3)], &[LedWrite { zone: 2, leds: strip.clone() }])
+            .unwrap();
+        let reports = take(&sent);
+        assert!(reports.iter().all(|r| r.len() == REPORT_SIZE && r[0] == PREFIX));
+
+        // Onboard LEDs: static effect, then the colour of LEDs 0-2
+        assert_eq!(head(&reports[0], 5), &[CMD_EFFECT, 0, 0, 0, MODE_STATIC]);
+        assert_eq!(head(&reports[1], 13), &[CMD_EFFECT_COLOR, 0x00, 0x07, 0, 0, 0, 255, 0, 0, 255, 0, 0, 255]);
+        // Header 2 is dark: direct mode, 60 black LEDs in three packets
+        assert_eq!(head(&reports[2], 5), &[CMD_EFFECT, 2, 0, 0, MODE_DIRECT]);
+        assert_eq!(head(&reports[3], 4), &[CMD_DIRECT, 0x01, 0, 20]);
+        assert_eq!(head(&reports[5], 4), &[CMD_DIRECT, 0x81, 40, 20]);
+        assert!(reports[3][5..65].iter().all(|&b| b == 0));
+        // Header 1: direct mode, the 25 gradient LEDs padded to 60
+        assert_eq!(head(&reports[6], 5), &[CMD_EFFECT, 1, 0, 0, MODE_DIRECT]);
+        assert_eq!(head(&reports[7], 4), &[CMD_DIRECT, 0x00, 0, 20]);
+        let first: Vec<u8> = strip[..20].iter().flatten().copied().collect();
+        assert_eq!(&reports[7][5..65], &first[..]);
+        assert_eq!(head(&reports[8], 4), &[CMD_DIRECT, 0x00, 20, 20]);
+        let rest: Vec<u8> = strip[20..].iter().flatten().copied().collect();
+        assert_eq!(&reports[8][5..20], &rest[..]);
+        assert!(reports[8][20..65].iter().all(|&b| b == 0));
+        assert_eq!(head(&reports[9], 4), &[CMD_DIRECT, 0x80, 40, 20]);
+        assert_eq!(head(&reports[10], 2), &[CMD_COMMIT, 0x55]);
+        assert_eq!(reports.len(), 11);
+    }
+
+    #[test]
+    fn strips_past_led_255_set_the_offset_flag() {
+        let (mut aura, sent) = open();
+        aura.write_leds(&[], &[LedWrite { zone: 3, leds: rainbow(300) }]).unwrap();
+        let direct: Vec<Vec<u8>> = take(&sent).into_iter().filter(|r| r[1] == CMD_DIRECT).collect();
+        assert_eq!(direct.len(), 15);
+        // As OpenRGB: offsets 0-240 plain, then 260 and 280 as 4 and 24
+        assert_eq!(head(&direct[12], 4), &[CMD_DIRECT, 0x01, 240, 20]);
+        assert_eq!(head(&direct[13], 4), &[CMD_DIRECT, 0x11, 4, 20]);
+        assert_eq!(head(&direct[14], 4), &[CMD_DIRECT, 0x91, 24, 20]);
+        assert_eq!(&direct[14][5..8], &[24, 255 - 24, 7], "first LED of the last packet is LED 280");
+    }
+
+    #[test]
+    fn a_gradient_cannot_be_saved_and_a_later_colour_covers_it() {
+        let (mut aura, sent) = open();
+        aura.write_leds(&[], &[LedWrite { zone: 2, leds: rainbow(100) }]).unwrap();
+        assert!(aura.save().is_err(), "a gradient cannot go to flash");
+
+        aura.set_mode(Mode::Static, 1).unwrap();
+        take(&sent);
+        aura.write_zones(&[ZoneWrite::lit(2, BLUE)]).unwrap();
+        let reports = take(&sent);
+        assert_eq!(head(&reports[0], 5), &[CMD_EFFECT, 1, 0, 0, MODE_DIRECT]);
+        let direct: Vec<&Vec<u8>> = reports.iter().filter(|r| r[1] == CMD_DIRECT).collect();
+        assert_eq!(direct.len(), 5, "all 100 gradient LEDs turn blue");
+        assert_eq!(head(direct[4], 4), &[CMD_DIRECT, 0x80, 80, 20]);
+        aura.save().unwrap();
     }
 }
