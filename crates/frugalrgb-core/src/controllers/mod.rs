@@ -27,6 +27,8 @@ pub struct DeviceInfo {
     pub name: String,
     pub zones: Vec<Zone>,
     pub supports_save: bool,
+    /// The effects [`Controller::save`] can store as they are shown.
+    pub saves: Vec<Mode>,
 }
 
 impl DeviceInfo {
@@ -35,6 +37,7 @@ impl DeviceInfo {
             name: ctrl.name().to_string(),
             zones: ctrl.zones().to_vec(),
             supports_save: ctrl.supports_save(),
+            saves: Mode::ALL.into_iter().filter(|&mode| ctrl.saves(mode)).collect(),
         }
     }
 
@@ -99,5 +102,21 @@ pub trait Controller: Send {
 
     fn save(&mut self) -> Result<()> {
         Err(Error::Unsupported("saving to hardware"))
+    }
+
+    /// Whether [`save`](Self::save) stores `mode` as it is shown. An effect
+    /// frugalRGB animates lives only on the PC, and so does a per-LED
+    /// gradient unless the device keeps per-LED colours in flash (then it
+    /// says so by overriding this). A device without per-LED zones shows a
+    /// gradient as static colours, which it can store.
+    fn saves(&self, mode: Mode) -> bool {
+        if !self.supports_save() {
+            return false;
+        }
+        match mode {
+            Mode::Gradient => self.zones().iter().all(|z| z.leds == 0),
+            mode if mode.is_animated() => self.hardware_animates(mode),
+            _ => true,
+        }
     }
 }

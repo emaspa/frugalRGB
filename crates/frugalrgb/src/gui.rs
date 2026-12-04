@@ -360,8 +360,38 @@ impl App {
             .collect()
     }
 
+    /// Offer Save to Hardware for the devices that can store the current
+    /// effect, and say why the others cannot.
+    fn refresh_save(&self) {
+        let mode = self.mode();
+        let (able, unable): (Vec<&DeviceInfo>, Vec<&DeviceInfo>) =
+            self.devices.iter().filter(|d| d.supports_save).partition(|d| d.saves.contains(&mode));
+        let window = self.window();
+        window.set_save_enabled(!able.is_empty());
+        window.set_save_targets(able.iter().map(|d| format!("  - {}", d.name)).collect::<Vec<_>>().join("\n").into());
+
+        let hint = if unable.is_empty() {
+            String::new()
+        } else {
+            let effect = self.effects.iter().find(|(_, m)| *m == mode).map_or("This effect", |(name, _)| name);
+            let why = if mode == Mode::Gradient {
+                "a gradient is sent from this PC, and the flash only holds one color per zone"
+            } else {
+                "frugalRGB runs this effect from the PC, so there is nothing on the device to store"
+            };
+            let names: Vec<&str> = unable.iter().map(|d| d.name.as_str()).collect();
+            if able.is_empty() {
+                format!("{effect} cannot be saved to hardware: {why}. Pick Static or an effect the device runs itself, or turn on Start at login.")
+            } else {
+                format!("{effect} cannot be saved on {}: {why}. Saving stores the other devices only.", names.join(", "))
+            }
+        };
+        window.set_save_hint(hint.into());
+    }
+
     /// Write what the cards show to the devices.
     fn apply(&self) {
+        self.refresh_save();
         let mode = self.mode();
         if mode == Mode::Off {
             return self.send(Command::Off);
@@ -577,8 +607,9 @@ impl App {
     }
 
     fn save_to_hardware(&self) {
+        let mode = self.mode();
         let devices: Vec<usize> =
-            self.devices.iter().enumerate().filter(|(_, d)| d.supports_save).map(|(i, _)| i).collect();
+            self.devices.iter().enumerate().filter(|(_, d)| d.saves.contains(&mode)).map(|(i, _)| i).collect();
         self.status("Saving to hardware...");
         self.send(Command::Save { devices });
     }
@@ -726,9 +757,6 @@ pub fn run() -> Result<(), String> {
         .into(),
     );
     window.set_can_save_hardware(devices.iter().any(|d| d.supports_save));
-    window.set_save_targets(
-        devices.iter().filter(|d| d.supports_save).map(|d| format!("  - {}", d.name)).collect::<Vec<_>>().join("\n").into(),
-    );
     window.set_off_on_close(config.off_on_close);
     window.set_close_to_tray(config.minimize_to_tray);
     window.set_start_minimized(config.start_minimized);
@@ -879,6 +907,7 @@ pub fn run() -> Result<(), String> {
         app.refresh_presets();
         app.show_calibration();
         app.set_brush([255, 255, 255]);
+        app.refresh_save();
         if let Some(name) = app.config.startup_preset().map(str::to_string) {
             app.select_preset(&name);
         }

@@ -831,6 +831,18 @@ mod tests {
     }
 
     #[test]
+    fn a_gradient_cannot_be_saved_where_it_takes_per_led_colours() {
+        let (b760, _) = open(0x7D98);
+        let saves = crate::DeviceInfo::of(&b760).saves;
+        assert!(saves.contains(&Mode::Static) && saves.contains(&Mode::Rainbow));
+        assert!(!saves.contains(&Mode::Gradient));
+
+        // Without per-LED zones a gradient is shown as static colours
+        let (unknown, _) = open(0x1234);
+        assert!(crate::DeviceInfo::of(&unknown).saves.contains(&Mode::Gradient));
+    }
+
+    #[test]
     fn z790i_edge_puts_its_onboard_leds_before_the_rainbow_header() {
         let (mut msi, sent) = open(0x7E03);
         msi.write_leds(&[ZoneWrite::lit(1, BLUE)], &[LedWrite { zone: 2, leds: vec![RED; 4] }]).unwrap();

@@ -581,6 +581,10 @@ export component MainWindow inherits Window {
     callback start-at-login-toggled(bool);
 
     in property <bool> can-save-hardware;
+    // Some device can store the current effect.
+    in property <bool> save-enabled: true;
+    // Why some or all devices cannot store it; empty when all can.
+    in property <string> save-hint;
     in property <string> save-targets;
     callback apply();
     callback leds-off();
@@ -859,7 +863,7 @@ export component MainWindow inherits Window {
                 }
 
                 if root.effects[root.effect-index] == "Gradient": Text {
-                    text: "Each fan fades from the zone's color to its second swatch and back. Type the LED count of each fan on the header, in chain order: 16,16,8 or 4x16. A gradient is sent from this PC and cannot be saved to the board, so turn on Start at login to keep it.";
+                    text: "Each fan fades from the zone's color to its second swatch and back. Type the LED count of each fan on the header, in chain order: 16,16,8 or 4x16. Where a device cannot store the gradient, turn on Start at login to keep it.";
                     wrap: word-wrap;
                     font-size: 11px;
                     color: Palette.foreground.transparentize(0.45);
@@ -954,10 +958,48 @@ export component MainWindow inherits Window {
                 color: Palette.foreground.transparentize(0.3);
             }
 
-            if root.can-save-hardware: Button {
-                text: "Save to Hardware";
-                clicked => {
-                    root.confirm-step = 1;
+            if root.can-save-hardware: Rectangle {
+                width: save-button.preferred-width;
+                save-button := Button {
+                    text: "Save to Hardware";
+                    enabled: root.save-enabled;
+                    clicked => {
+                        root.confirm-step = 1;
+                    }
+                }
+
+                // A disabled button takes no pointer events, so the reason
+                // why it is disabled hangs off an area of its own
+                save-touch := TouchArea {
+                    enabled: root.save-hint != "";
+                    mouse-cursor: root.save-enabled ? MouseCursor.pointer : MouseCursor.default;
+                    clicked => {
+                        if (root.save-enabled) {
+                            root.confirm-step = 1;
+                        }
+                    }
+                }
+
+                if save-touch.has-hover && root.save-hint != "": Rectangle {
+                    width: 340px;
+                    height: hint-text.preferred-height + 16px;
+                    x: parent.width - self.width;
+                    y: -self.height - 6px;
+                    border-radius: 6px;
+                    border-width: 1px;
+                    border-color: #ffffff30;
+                    background: #2b2e36;
+                    drop-shadow-blur: 8px;
+                    drop-shadow-color: #00000080;
+
+                    hint-text := Text {
+                        x: 8px;
+                        y: 8px;
+                        width: parent.width - 16px;
+                        text: root.save-hint;
+                        wrap: word-wrap;
+                        font-size: 12px;
+                    }
                 }
             }
         }
