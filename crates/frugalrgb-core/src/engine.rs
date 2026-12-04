@@ -83,10 +83,10 @@ pub const DEFAULT_RUN: u16 = 40;
 
 /// One colour per LED: every run of `layout` (one per fan, in chain order)
 /// fades from `start` to `end` at its middle and back, so a ring closes
-/// without a seam. An empty layout is one run of [`DEFAULT_RUN`]. LEDs past
-/// `capacity` are dropped.
+/// without a seam. An empty layout is one run of [`DEFAULT_RUN`], or of the
+/// whole zone when it is shorter. LEDs past `capacity` are dropped.
 pub fn gradient(start: Rgb, end: Rgb, layout: &[u16], capacity: usize) -> Vec<Rgb> {
-    let default = [DEFAULT_RUN];
+    let default = [DEFAULT_RUN.min(u16::try_from(capacity).unwrap_or(u16::MAX))];
     let runs = if layout.is_empty() { &default[..] } else { layout };
     let mut leds = Vec::new();
     for &run in runs {

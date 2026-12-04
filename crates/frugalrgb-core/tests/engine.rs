@@ -211,6 +211,11 @@ fn a_gradient_repeats_per_fan_and_stops_at_the_zone_capacity() {
 }
 
 #[test]
+fn a_gradient_without_a_layout_spans_a_short_zone_whole() {
+    assert_eq!(engine::gradient(BLACK, WHITE, &[], 4), [BLACK, [128; 3], WHITE, [128; 3]]);
+}
+
+#[test]
 fn a_gradient_without_a_layout_spans_the_default_run() {
     let leds = engine::gradient(BLACK, WHITE, &[], 1000);
     assert_eq!(leds.len(), usize::from(engine::DEFAULT_RUN));
