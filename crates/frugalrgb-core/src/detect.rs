@@ -31,7 +31,7 @@ pub fn scan() -> Hardware {
 
     #[cfg(any(target_os = "linux", windows))]
     let smbus = {
-        controllers.extend(platform::detect_asus_gpu());
+        controllers.extend(platform::detect_gpus());
         let smbus = platform::open_smbus();
         if let Some(bus) = &smbus {
             controllers.extend(memory_on(bus));
@@ -286,6 +286,7 @@ mod platform {
 
     use super::{card_label, ASUS_SUBSYSTEM_VENDOR};
     use crate::controllers::ene::{self, EneV2};
+    use crate::controllers::msi_gpu::{self, MsiGpu};
     use crate::smbus_linux::{adapters, chipset_adapter, LinuxSmBus};
     use crate::transport::SharedBus;
     use crate::Controller;
@@ -295,9 +296,9 @@ mod platform {
         u16::from_str_radix(text.trim().trim_start_matches("0x"), 16).ok()
     }
 
-    /// The ENE chips of every ASUS graphics card, reached through the I2C
-    /// adapters the NVIDIA driver exposes.
-    pub fn detect_asus_gpu() -> Vec<Box<dyn Controller>> {
+    /// The RGB chips of ASUS and MSI graphics cards, reached through the
+    /// I2C adapters the NVIDIA driver exposes.
+    pub fn detect_gpus() -> Vec<Box<dyn Controller>> {
         let mut found: Vec<Box<dyn Controller>> = Vec::new();
         // PCI devices that already have a controller: each card exposes
         // several adapters, only one of them carries the RGB chip
@@ -319,6 +320,31 @@ mod platform {
             else {
                 continue;
             };
+            let msi_card = (vendor == msi_gpu::SUBSYSTEM_VENDOR)
+                .then(|| read_hex(pci.join("device")))
+                .flatten()
+                .and_then(|chip| msi_gpu::card(chip, device));
+            if let Some(card) = msi_card {
+                // The driver numbers the card's adapters by port
+                if !adapter.name.starts_with(&format!("NVIDIA i2c adapter {} ", msi_gpu::PORT)) {
+                    continue;
+                }
+                let mut bus = match LinuxSmBus::open(adapter.number) {
+                    Ok(bus) => bus,
+                    Err(e) => {
+                        log::debug!("Cannot open i2c-{} ({}): {e}", adapter.number, adapter.name);
+                        continue;
+                    }
+                };
+                claimed.push(pci);
+                if !msi_gpu::probe(&mut bus) {
+                    log::info!("MSI {card}: no answer at 0x{:02X} on i2c-{}", msi_gpu::ADDR, adapter.number);
+                    continue;
+                }
+                log::info!("MSI GPU found: {card} on i2c-{}", adapter.number);
+                found.push(Box::new(MsiGpu::new(Arc::new(Mutex::new(bus)), card)));
+                continue;
+            }
             if vendor != ASUS_SUBSYSTEM_VENDOR {
                 // Named once, so a report shows which card it is
                 let slot = pci.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -385,6 +411,7 @@ mod platform {
 
     use super::{card_label, ASUS_SUBSYSTEM_VENDOR};
     use crate::controllers::ene::{self, EneV2};
+    use crate::controllers::msi_gpu::{self, MsiGpu};
     use crate::nvapi::{NvApi, NvI2c};
     use crate::smbus_windows::PawnIoSmBus;
     use crate::transport::SharedBus;
@@ -393,8 +420,8 @@ mod platform {
     /// The I2C port of an NVIDIA card that ASUS wires the RGB chip to.
     const RGB_PORT: u8 = 1;
 
-    /// The ENE chips of every ASUS graphics card, reached through NvAPI.
-    pub fn detect_asus_gpu() -> Vec<Box<dyn Controller>> {
+    /// The RGB chips of ASUS and MSI graphics cards, reached through NvAPI.
+    pub fn detect_gpus() -> Vec<Box<dyn Controller>> {
         let mut found: Vec<Box<dyn Controller>> = Vec::new();
         let api = match NvApi::open() {
             Ok(api) => api,
@@ -414,7 +441,26 @@ mod platform {
         for gpu in gpus {
             // Every card is named, so a report shows which one an
             // unsupported card is
-            log::info!("GPU: {} (subsys 0x{:04X}:0x{:04X})", gpu.name, gpu.subsystem_vendor, gpu.subsystem_device);
+            log::info!(
+                "GPU: {} (device 0x{:04X}, subsys 0x{:04X}:0x{:04X})",
+                gpu.name,
+                gpu.device,
+                gpu.subsystem_vendor,
+                gpu.subsystem_device
+            );
+            if gpu.subsystem_vendor == msi_gpu::SUBSYSTEM_VENDOR {
+                let Some(card) = msi_gpu::card(gpu.device, gpu.subsystem_device) else {
+                    continue;
+                };
+                let mut bus = NvI2c::new(Arc::clone(&api), &gpu, msi_gpu::PORT);
+                if !msi_gpu::probe(&mut bus) {
+                    log::info!("MSI {card}: no answer at 0x{:02X} on port {}", msi_gpu::ADDR, msi_gpu::PORT);
+                    continue;
+                }
+                log::info!("MSI GPU found: {card}");
+                found.push(Box::new(MsiGpu::new(Arc::new(Mutex::new(bus)), card)));
+                continue;
+            }
             if gpu.subsystem_vendor != ASUS_SUBSYSTEM_VENDOR {
                 continue;
             }

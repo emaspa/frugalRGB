@@ -56,6 +56,8 @@ fn failed(what: &str, status: i32) -> Error {
 pub struct Gpu {
     handle: *mut c_void,
     pub name: String,
+    /// The chip's PCI device id (0x2783 for an RTX 4070 SUPER).
+    pub device: u16,
     pub subsystem_vendor: u16,
     pub subsystem_device: u16,
 }
@@ -143,10 +145,10 @@ impl NvApi {
             // SAFETY: four valid out pointers
             let known =
                 unsafe { (self.get_pci)(handle, &mut device, &mut subsystem, &mut revision, &mut external) } == 0;
-            // The subsystem id is device << 16 | vendor
-            let (subsystem_vendor, subsystem_device) =
-                if known { (subsystem as u16, (subsystem >> 16) as u16) } else { (0, 0) };
-            gpus.push(Gpu { handle, name, subsystem_vendor, subsystem_device });
+            // Both ids are device << 16 | vendor
+            let (device, subsystem_vendor, subsystem_device) =
+                if known { ((device >> 16) as u16, subsystem as u16, (subsystem >> 16) as u16) } else { (0, 0, 0) };
+            gpus.push(Gpu { handle, name, device, subsystem_vendor, subsystem_device });
         }
         Ok(gpus)
     }
@@ -221,6 +223,10 @@ impl SmBus for NvI2c {
     }
 
     fn write_block_data(&mut self, addr: u8, cmd: u8, data: &[u8]) -> Result<()> {
+        self.write(addr, cmd, data)
+    }
+
+    fn write_i2c_block(&mut self, addr: u8, cmd: u8, data: &[u8]) -> Result<()> {
         self.write(addr, cmd, data)
     }
 }

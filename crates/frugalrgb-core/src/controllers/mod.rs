@@ -9,6 +9,7 @@ pub mod ene;
 pub mod gigabyte;
 pub mod katana;
 pub mod msi;
+pub mod msi_gpu;
 
 /// Bytes as rows of sixteen hex values, each row prefixed with its offset.
 pub(crate) fn hex_rows(bytes: &[u8], base: usize) -> String {

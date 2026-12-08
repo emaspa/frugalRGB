@@ -15,6 +15,7 @@ const SMBUS_READ: u8 = 1;
 const SIZE_BYTE_DATA: u32 = 2;
 const SIZE_WORD_DATA: u32 = 3;
 const SIZE_BLOCK_DATA: u32 = 5;
+const SIZE_I2C_BLOCK_DATA: u32 = 8;
 const BLOCK_MAX: usize = 32;
 
 /// `union i2c_smbus_data` from `linux/i2c.h`.
@@ -146,5 +147,17 @@ impl SmBus for LinuxSmBus {
         block[1..=bytes.len()].copy_from_slice(bytes);
         let mut data = SmbusData { block };
         self.transfer(addr, SMBUS_WRITE, cmd, SIZE_BLOCK_DATA, &mut data)
+    }
+
+    fn write_i2c_block(&mut self, addr: u8, cmd: u8, bytes: &[u8]) -> Result<()> {
+        if bytes.len() > BLOCK_MAX {
+            return Err(Error::Io(format!("I2C block of {} bytes exceeds {BLOCK_MAX}", bytes.len())));
+        }
+        // The kernel takes the length in the first byte and sends the rest
+        let mut block = [0u8; BLOCK_MAX + 2];
+        block[0] = bytes.len() as u8;
+        block[1..=bytes.len()].copy_from_slice(bytes);
+        let mut data = SmbusData { block };
+        self.transfer(addr, SMBUS_WRITE, cmd, SIZE_I2C_BLOCK_DATA, &mut data)
     }
 }

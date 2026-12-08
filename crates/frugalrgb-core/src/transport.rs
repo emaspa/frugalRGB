@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::Result;
+use crate::{Error, Result};
 
 /// A HID device. Buffers follow the hidapi convention: byte 0 of everything
 /// sent is the report ID (0 for devices without numbered reports).
@@ -27,6 +27,12 @@ pub trait SmBus: Send {
     fn write_byte_data(&mut self, addr: u8, cmd: u8, value: u8) -> Result<()>;
     fn write_word_data(&mut self, addr: u8, cmd: u8, value: u16) -> Result<()>;
     fn write_block_data(&mut self, addr: u8, cmd: u8, data: &[u8]) -> Result<()>;
+
+    /// An I2C block write: `cmd`, then `data`, with no length byte.
+    fn write_i2c_block(&mut self, addr: u8, cmd: u8, data: &[u8]) -> Result<()> {
+        let _ = (addr, cmd, data);
+        Err(Error::Unsupported("I2C block writes"))
+    }
 }
 
 /// A bus several controllers share, such as the DIMMs on the chipset SMBus.
