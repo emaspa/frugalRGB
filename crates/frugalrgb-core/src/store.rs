@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
 
-use crate::engine::Card;
+use crate::engine::{Card, Ring};
 use crate::{Controller, Correction, DeviceInfo, Error, Mode, Result, Rgb, Zone};
 
 /// The preset name that means "no preset".
@@ -133,24 +133,29 @@ const MAX_LAYOUT_LEDS: u32 = 1000;
 
 /// What is plugged into a header, as LED counts in chain order: `16,16,8`
 /// for two fans and a pump, `4x16` for four fans of 16 LEDs, or both mixed
-/// (`2x16,8`). Empty text is an empty layout; `None` means it is malformed.
-pub fn parse_layout(text: &str) -> Option<Vec<u16>> {
-    let mut runs = Vec::new();
+/// (`2x16,8`). `@` names the LED a fan's gradient starts at, counting from
+/// 1: `4x8@8`. Empty text is an empty layout; `None` means it is malformed.
+pub fn parse_layout(text: &str) -> Option<Vec<Ring>> {
+    let mut rings = Vec::new();
     for part in text.split([',', ' ', ';']).filter(|p| !p.is_empty()) {
         let part = part.to_ascii_lowercase();
+        let (part, start) = match part.split_once('@') {
+            Some((part, start)) => (part, start.parse::<u16>().ok()?),
+            None => (part.as_str(), 1),
+        };
         let (count, leds) = match part.split_once(['x', '*']) {
             Some((count, leds)) => (count.parse::<u16>().ok()?, leds.parse::<u16>().ok()?),
             None => (1, part.parse::<u16>().ok()?),
         };
-        if count == 0 || leds == 0 {
+        if count == 0 || leds == 0 || !(1..=leds).contains(&start) {
             return None;
         }
-        runs.extend(std::iter::repeat_n(leds, usize::from(count)));
-        if runs.iter().map(|&r| u32::from(r)).sum::<u32>() > MAX_LAYOUT_LEDS {
+        rings.extend(std::iter::repeat_n(Ring { leds, start: start - 1 }, usize::from(count)));
+        if rings.iter().map(|r| u32::from(r.leds)).sum::<u32>() > MAX_LAYOUT_LEDS {
             return None;
         }
     }
-    Some(runs)
+    Some(rings)
 }
 
 fn no_preset() -> String {
@@ -216,7 +221,7 @@ impl Config {
 
     /// The LED layout of zone `zone` of `devices[device]`; empty when none
     /// is set or it does not parse.
-    pub fn layout(&self, devices: &[DeviceInfo], device: usize, zone: u8) -> Vec<u16> {
+    pub fn layout(&self, devices: &[DeviceInfo], device: usize, zone: u8) -> Vec<Ring> {
         let Some(info) = devices.get(device) else {
             return Vec::new();
         };

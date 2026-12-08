@@ -1,5 +1,6 @@
 //! Preset and config files written by the Python app must load unchanged.
 
+use frugalrgb_core::engine::Ring;
 use frugalrgb_core::store::{self, Calibration, Config, Presets};
 use frugalrgb_core::{Controller, Correction, DeviceInfo, Mode, Result, Zone, ZoneWrite};
 
@@ -154,16 +155,27 @@ fn window_size_comes_from_the_geometry_the_python_app_wrote() {
     assert_eq!(config.window_size(), None);
 }
 
+fn rings(leds: &[u16]) -> Vec<Ring> {
+    leds.iter().map(|&n| Ring::new(n)).collect()
+}
+
 #[test]
 fn led_layouts_parse_as_led_counts_in_chain_order() {
-    assert_eq!(store::parse_layout("16,16,8"), Some(vec![16, 16, 8]));
-    assert_eq!(store::parse_layout(" 4x16 "), Some(vec![16; 4]));
-    assert_eq!(store::parse_layout("2X12, 8"), Some(vec![12, 12, 8]));
+    assert_eq!(store::parse_layout("16,16,8"), Some(rings(&[16, 16, 8])));
+    assert_eq!(store::parse_layout(" 4x16 "), Some(rings(&[16; 4])));
+    assert_eq!(store::parse_layout("2X12, 8"), Some(rings(&[12, 12, 8])));
     assert_eq!(store::parse_layout(""), Some(vec![]));
-    for bad in ["0", "16,,x", "abc", "3x0", "-4", "2x"] {
+    for bad in ["0", "16,,x", "abc", "3x0", "-4", "2x", "8@", "8@0", "8@9", "@3", "8@x"] {
         assert_eq!(store::parse_layout(bad), None, "{bad}");
     }
     assert_eq!(store::parse_layout("100x100"), None, "longer than any header");
+}
+
+#[test]
+fn a_layout_can_name_the_led_each_gradient_starts_at() {
+    let fan = Ring { leds: 8, start: 7 };
+    assert_eq!(store::parse_layout("4x8@8"), Some(vec![fan; 4]));
+    assert_eq!(store::parse_layout("9@1, 12@12"), Some(vec![Ring::new(9), Ring { leds: 12, start: 11 }]));
 }
 
 #[test]
@@ -172,7 +184,7 @@ fn a_zone_layout_is_found_by_its_zone_key() {
     let mut config = Config::default();
     config.led_layouts.insert("Board|Logo".into(), "2x16".into());
     config.led_layouts.insert("Board|Accent".into(), "nonsense".into());
-    assert_eq!(config.layout(&devices, 0, 1), [16, 16]);
+    assert_eq!(config.layout(&devices, 0, 1), rings(&[16, 16]));
     assert!(config.layout(&devices, 0, 2).is_empty(), "malformed text is no layout");
     assert!(config.layout(&devices, 1, 0).is_empty());
 

@@ -2,7 +2,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use frugalrgb_core::engine::{self, Card, DevicePlan};
+use frugalrgb_core::engine::{self, Card, DevicePlan, Ring};
 use frugalrgb_core::{Controller, Correction, DeviceInfo, LedWrite, Mode, Result, Rgb, Zone, ZoneWrite};
 
 const ORANGE: Rgb = [255, 128, 0];
@@ -199,15 +199,38 @@ fn device_test_paints_every_zone_of_a_device_without_an_all_zone() {
 const BLACK: Rgb = [0, 0, 0];
 const WHITE: Rgb = [255, 255, 255];
 
+fn rings(leds: &[u16]) -> Vec<Ring> {
+    leds.iter().map(|&n| Ring::new(n)).collect()
+}
+
 #[test]
 fn a_gradient_run_fades_to_its_end_colour_in_the_middle_and_back() {
-    assert_eq!(engine::gradient(BLACK, WHITE, &[4], 100), [BLACK, [128; 3], WHITE, [128; 3]]);
+    assert_eq!(engine::gradient(BLACK, WHITE, &rings(&[4]), 100), [BLACK, [128; 3], WHITE, [128; 3]]);
 }
 
 #[test]
 fn a_gradient_repeats_per_fan_and_stops_at_the_zone_capacity() {
-    let leds = engine::gradient(BLACK, WHITE, &[2, 2, 2], 5);
+    let leds = engine::gradient(BLACK, WHITE, &rings(&[2, 2, 2]), 5);
     assert_eq!(leds, [BLACK, WHITE, BLACK, WHITE, BLACK]);
+}
+
+#[test]
+fn a_ring_gradient_can_start_at_any_led() {
+    // Starting at the last of 8 LEDs puts the end colour on the 4th
+    let leds = engine::gradient(BLACK, WHITE, &[Ring { leds: 8, start: 7 }], 100);
+    assert_eq!(leds[7], BLACK);
+    assert_eq!(leds[3], WHITE);
+    assert_eq!(leds[0], leds[6], "symmetric around the start LED");
+    assert_eq!(leds[2], leds[4]);
+}
+
+#[test]
+fn a_strip_gradient_runs_once_from_the_first_led_to_the_last() {
+    let leds = engine::strip_gradient(BLACK, WHITE, 8);
+    assert_eq!(leds.len(), 8);
+    assert_eq!((leds[0], leds[7]), (BLACK, WHITE));
+    assert!(leds.windows(2).all(|pair| pair[0][0] < pair[1][0]), "{leds:?}");
+    assert_eq!(engine::strip_gradient(BLACK, WHITE, 1), [BLACK]);
 }
 
 #[test]
@@ -244,11 +267,30 @@ fn gradients_move_lit_per_led_zones_out_of_the_uniform_writes() {
 
     engine::gradients(&mut plans, &cards, &devices, |device, zone| {
         assert_eq!((device, zone), (0, 2));
-        vec![4, 4]
+        rings(&[4, 4])
     });
 
     assert_eq!(plans[0].zones, [ZoneWrite::off(0), ZoneWrite::lit(1, ORANGE)]);
-    assert_eq!(plans[0].leds, [LedWrite { zone: 2, leds: engine::gradient(BLACK, WHITE, &[4, 4], 60) }]);
+    assert_eq!(plans[0].leds, [LedWrite { zone: 2, leds: engine::gradient(BLACK, WHITE, &rings(&[4, 4]), 60) }]);
+}
+
+#[test]
+fn a_strip_takes_its_gradient_end_to_end_whatever_the_layout() {
+    let stick = Fake {
+        zones: vec![Zone::all(0, "All LEDs").addressable(8).strip()],
+        hardware: true,
+        calls: Arc::new(Mutex::new(Vec::new())),
+    };
+    let controllers: Vec<Box<dyn Controller>> = vec![Box::new(stick)];
+    let devices = DeviceInfo::all(&controllers);
+    let mut cards = [card(0, 0, true, BLACK)];
+    cards[0].end = WHITE;
+    let mut plans = engine::resolve(&cards, &devices);
+
+    engine::gradients(&mut plans, &cards, &devices, |_, _| rings(&[16]));
+
+    assert!(plans[0].zones.is_empty());
+    assert_eq!(plans[0].leds, [LedWrite { zone: 0, leds: engine::strip_gradient(BLACK, WHITE, 8) }]);
 }
 
 #[test]

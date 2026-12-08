@@ -438,14 +438,14 @@ impl App {
         // Keep the row in step, so a redrawn row shows what was typed
         self.update_card(index, |row| row.layout = text.into());
 
-        let Some(runs) = store::parse_layout(text) else {
-            return self.status("LED counts look like 16,16,8 or 4x16");
-        };
-        let total: u32 = runs.iter().map(|&r| u32::from(r)).sum();
-        if total > u32::from(zone.leds) {
-            self.status(format!("{} takes at most {} LEDs; the rest stay dark", zone.name, zone.leds));
-        } else {
-            self.status(SharedString::new());
+        // Saved as typed, even when it does not parse yet, so the config
+        // never holds an earlier version of what is on screen
+        match store::parse_layout(text) {
+            None => self.status("LED counts look like 16,16,8 or 4x16, and 4x8@8 starts each fan at LED 8"),
+            Some(rings) if rings.iter().map(|r| u32::from(r.leds)).sum::<u32>() > u32::from(zone.leds) => {
+                self.status(format!("{} takes at most {} LEDs; the rest stay dark", zone.name, zone.leds));
+            }
+            Some(_) => self.status(SharedString::new()),
         }
         let key = store::zone_key(info, zone);
         if text.trim().is_empty() {
@@ -783,6 +783,7 @@ pub fn run() -> Result<(), String> {
                 addressable: zone.leds > 0,
                 end: Color::from_rgb_u8(255, 255, 255),
                 layout: layout.into(),
+                strip: zone.strip,
             });
         }
     }

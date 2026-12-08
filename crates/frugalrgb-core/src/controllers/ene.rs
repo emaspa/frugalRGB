@@ -126,7 +126,7 @@ impl EneV2 {
     /// effects so that neighbouring sticks run the same way.
     fn ddr5(bus: SharedBus, addr: u8, direction: u8) -> Result<Self> {
         let num_leds = led_count(&mut *lock(&bus)?, addr, 2).unwrap_or(8);
-        let mut zones = vec![Zone::all(0, "All LEDs").addressable(u16::from(num_leds))];
+        let mut zones = vec![Zone::all(0, "All LEDs").addressable(u16::from(num_leds)).strip()];
         zones.extend((1..=num_leds).map(|i| Zone::new(i, format!("LED {i}"))));
         Self::start(bus, addr, format!("ENE DDR5 (0x{addr:02X})"), num_leds, direction, zones)
     }
@@ -137,7 +137,7 @@ impl EneV2 {
         let zones = if num_leds == 1 {
             vec![Zone::new(0, "GPU")]
         } else {
-            let mut zones = vec![Zone::all(0, "All LEDs").addressable(u16::from(num_leds))];
+            let mut zones = vec![Zone::all(0, "All LEDs").addressable(u16::from(num_leds)).strip()];
             zones.extend((1..=num_leds).map(|i| Zone::new(i, format!("LED {i}"))));
             zones
         };

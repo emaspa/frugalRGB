@@ -81,35 +81,63 @@ pub fn resolve(cards: &[Card], devices: &[DeviceInfo]) -> Vec<DevicePlan> {
 /// LEDs a gradient spans when the zone's layout is not known.
 pub const DEFAULT_RUN: u16 = 40;
 
-/// One colour per LED: every run of `layout` (one per fan, in chain order)
-/// fades from `start` to `end` at its middle and back, so a ring closes
-/// without a seam. An empty layout is one run of [`DEFAULT_RUN`], or of the
-/// whole zone when it is shorter. LEDs past `capacity` are dropped.
-pub fn gradient(start: Rgb, end: Rgb, layout: &[u16], capacity: usize) -> Vec<Rgb> {
-    let default = [DEFAULT_RUN.min(u16::try_from(capacity).unwrap_or(u16::MAX))];
-    let runs = if layout.is_empty() { &default[..] } else { layout };
+/// One device on a header, such as a fan or a pump: a ring of `leds` LEDs
+/// in chain order, whose gradient starts at its LED `start` (from 0).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ring {
+    pub leds: u16,
+    pub start: u16,
+}
+
+impl Ring {
+    pub fn new(leds: u16) -> Self {
+        Ring { leds, start: 0 }
+    }
+}
+
+/// `start` mixed towards `end` by `weight`, from 0 to 1.
+fn mix(start: Rgb, end: Rgb, weight: f64) -> Rgb {
+    let channel = |a: u8, b: u8| (f64::from(a) + (f64::from(b) - f64::from(a)) * weight).round() as u8;
+    [channel(start[0], end[0]), channel(start[1], end[1]), channel(start[2], end[2])]
+}
+
+/// One colour per LED of a header: every ring of `layout`, in chain order,
+/// fades from `start` at its start LED to `end` on the opposite side and
+/// back, so it closes without a seam. An empty layout is one ring of
+/// [`DEFAULT_RUN`] LEDs, or of the whole zone when it is shorter. LEDs past
+/// `capacity` are dropped.
+pub fn gradient(start: Rgb, end: Rgb, layout: &[Ring], capacity: usize) -> Vec<Rgb> {
+    let default = [Ring::new(DEFAULT_RUN.min(u16::try_from(capacity).unwrap_or(u16::MAX)))];
+    let rings = if layout.is_empty() { &default[..] } else { layout };
     let mut leds = Vec::new();
-    for &run in runs {
-        for i in 0..run {
-            // 0 at either end of the run, 1 in its middle
-            let position = f64::from(i) / f64::from(run);
-            let weight = 1.0 - (2.0 * position - 1.0).abs();
-            let mix = |a: u8, b: u8| (f64::from(a) + (f64::from(b) - f64::from(a)) * weight).round() as u8;
-            leds.push([mix(start[0], end[0]), mix(start[1], end[1]), mix(start[2], end[2])]);
+    for ring in rings {
+        for i in 0..ring.leds {
+            // Steps round the ring from the start LED: halfway is the end
+            let step = (i + ring.leds - ring.start % ring.leds) % ring.leds;
+            let position = f64::from(step) / f64::from(ring.leds);
+            leds.push(mix(start, end, 1.0 - (2.0 * position - 1.0).abs()));
         }
     }
     leds.truncate(capacity);
     leds
 }
 
+/// One colour per LED of a strip of `leds` built-in LEDs: `start` on the
+/// first, `end` on the last.
+pub fn strip_gradient(start: Rgb, end: Rgb, leds: usize) -> Vec<Rgb> {
+    let last = leds.saturating_sub(1).max(1) as f64;
+    (0..leds).map(|i| mix(start, end, i as f64 / last)).collect()
+}
+
 /// Turn resolved plans into gradient plans: every lit zone that can take
-/// per-LED colours moves from `zones` to `leds`, with a [`gradient`] from
-/// its card's colour to its end colour over `layout(device, zone)`.
+/// per-LED colours moves from `zones` to `leds`, with a gradient from its
+/// card's colour to its end colour: [`strip_gradient`] on a strip, a
+/// [`gradient`] over `layout(device, zone)` on a header.
 pub fn gradients(
     plans: &mut [DevicePlan],
     cards: &[Card],
     devices: &[DeviceInfo],
-    layout: impl Fn(usize, u8) -> Vec<u16>,
+    layout: impl Fn(usize, u8) -> Vec<Ring>,
 ) {
     for plan in plans {
         let Some(device) = devices.get(plan.device) else {
@@ -117,13 +145,18 @@ pub fn gradients(
         };
         let mut uniform = Vec::new();
         for zw in plan.zones.drain(..) {
-            let capacity = device.zones.iter().find(|z| z.id == zw.zone).map_or(0, |z| usize::from(z.leds));
+            let zone = device.zones.iter().find(|z| z.id == zw.zone);
+            let capacity = zone.map_or(0, |z| usize::from(z.leds));
             let card = cards.iter().find(|c| c.device == plan.device && c.zone == zw.zone);
-            match (zw.color, card) {
-                (Some(color), Some(card)) if capacity > 0 => plan.leds.push(LedWrite {
-                    zone: zw.zone,
-                    leds: gradient(color, card.end, &layout(plan.device, zw.zone), capacity),
-                }),
+            match (zw.color, card, zone) {
+                (Some(color), Some(card), Some(zone)) if capacity > 0 => {
+                    let leds = if zone.strip {
+                        strip_gradient(color, card.end, capacity)
+                    } else {
+                        gradient(color, card.end, &layout(plan.device, zw.zone), capacity)
+                    };
+                    plan.leds.push(LedWrite { zone: zw.zone, leds });
+                }
                 _ => uniform.push(zw),
             }
         }

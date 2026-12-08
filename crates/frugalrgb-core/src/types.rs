@@ -94,20 +94,29 @@ pub struct Zone {
     /// [`Controller::write_leds`](crate::Controller::write_leds). 0 when
     /// the zone takes a single colour.
     pub leds: u16,
+    /// The LEDs are built into the device in a line (a RAM stick, a
+    /// graphics card), so a gradient runs once from the first to the last.
+    /// Otherwise the zone is a header, where fans close the LEDs into rings.
+    pub strip: bool,
 }
 
 impl Zone {
     pub fn new(id: u8, name: impl Into<String>) -> Self {
-        Zone { id, name: name.into(), is_all: false, leds: 0 }
+        Zone { id, name: name.into(), is_all: false, leds: 0, strip: false }
     }
 
     pub fn all(id: u8, name: impl Into<String>) -> Self {
-        Zone { id, name: name.into(), is_all: true, leds: 0 }
+        Zone { id, name: name.into(), is_all: true, leds: 0, strip: false }
     }
 
     /// The same zone, taking up to `leds` colours of its own.
     pub fn addressable(self, leds: u16) -> Self {
         Zone { leds, ..self }
+    }
+
+    /// The same zone, as a line of built-in LEDs (the `strip` field).
+    pub fn strip(self) -> Self {
+        Zone { strip: true, ..self }
     }
 }
 

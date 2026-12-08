@@ -14,6 +14,8 @@ export struct ZoneCard {
     end: color,
     // What is plugged into the header, as LED counts ("4x16").
     layout: string,
+    // Built-in LEDs in a line: the gradient spans them, no LED counts.
+    strip: bool,
 }
 
 // A checkbox with no state of its own: it shows what the model says, so a
@@ -103,7 +105,7 @@ component ZoneRow inherits Rectangle {
             color: root.card.enabled ? Palette.foreground : Palette.foreground.transparentize(0.55);
         }
 
-        if root.shows-gradient: VerticalLayout {
+        if root.shows-gradient && !root.card.strip: VerticalLayout {
             alignment: center;
             LineEdit {
                 width: 130px;
