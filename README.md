@@ -18,7 +18,7 @@ This app was built for my specific hardware. It currently supports:
 | ASUS Aura USB (VID `0B05`) | USB HID | Mainboard protocol. Onboard RGB and addressable headers are read from the device's config table. PID `19AF` is supported, `1939` and `18F3` are experimental. Addressable headers take the gradient effect through the direct command, untested here. No admin needed. |
 | Creative Sound BlasterX Katana (VID `041E`, PID `3247`) | USB HID | Soundbar with 49 LEDs. Static (one color or one per zone), breathing, color cycle and rainbow wave, all run by the soundbar itself. Edits the active device profile, so changes persist on the device like with the official app. Gradient runs along each of the seven zones, with at most seven distinct colors on the bar. No admin needed. |
 | ASUS GPU RGB (ENE controller at I2C `0x67`) | NvAPI I2C (Windows), i2c-dev (Linux) | Tested on ASUS TUF RTX 5090. Any ASUS-built NVIDIA card with that controller is picked up. No admin needed (Linux: `i2c` group). |
-| MSI GPU RGB (ITE controller at I2C `0x68`) | NvAPI I2C (Windows), i2c-dev (Linux) | RTX 40 and 50 series cards from OpenRGB's MSI GPU v2 table (47 models). One color for the whole card, or the card's own breathing, flashing, color cycle and rainbow. In Gradient mode the card shows the color halfway between its two swatches. Can save to hardware. Untested on real cards. No admin needed (Linux: `i2c` group). |
+| MSI GPU RGB (ITE controller at I2C `0x68`) | NvAPI I2C (Windows), i2c-dev (Linux) | RTX 40 and 50 series cards from OpenRGB's MSI GPU v2 table (47 models). One color for the whole card, or the card's own breathing, flashing, color cycle and rainbow. In Gradient mode the card shows the color halfway between its two swatches. Can save to hardware. Confirmed by a user on an RTX 4070 SUPER Gaming X Slim; nobody has tried Save to Hardware on it yet. No admin needed (Linux: `i2c` group). |
 | ENE AUDA-series DDR5 RAM (addresses `0x70` to `0x77`) | SMBus (i801/PIIX4) | Tested with KLEVV DDR5 RGB. Gradient runs along each stick and can be saved to hardware. Needs admin on Windows (kernel-level SMBus access). On Linux the `i2c` group is enough. Intel (i801) and AMD (PIIX4) chipsets. |
 | ENE DDR4 RAM (same addresses, older protocol) | SMBus (i801/PIIX4) | One color per stick. The driver has been in the code since the first release, but I have no report of it on real sticks. Same access rules as DDR5. |
 
@@ -56,7 +56,7 @@ If you'd like support for your hardware, [open an issue](../../issues) and attac
 
 Download `frugalRGB-<version>-windows-x64.zip` from the [Releases](../../releases) page, extract it and run `frugalRGB.exe`.
 
-- Motherboard and other USB RGB (ASRock, MSI, Gigabyte, ASUS, Katana) and ASUS GPU RGB work without admin.
+- Motherboard and other USB RGB (ASRock, MSI, Gigabyte, ASUS, Katana) and ASUS and MSI GPU RGB work without admin.
 - RAM RGB needs [PawnIO](https://pawnio.eu/) installed and frugalRGB started with "Run as administrator". The SMBus modules PawnIO loads are built into the exe.
 
 The exe is not signed, so SmartScreen may warn the first time you run it ("More info", then "Run anyway").
@@ -221,6 +221,7 @@ crates/
       gigabyte.rs             Gigabyte RGB Fusion 2.0
       katana.rs               Creative Sound BlasterX Katana
       msi.rs                  MSI Mystic Light
+      msi_gpu.rs              MSI RTX 40 and 50 series GPUs
     src/transport.rs          The HID and SMBus traits the controllers talk to
     src/hid.rs                HID through hidapi
     src/smbus_linux.rs        SMBus through /dev/i2c-*
