@@ -132,7 +132,8 @@ pub fn strip_gradient(start: Rgb, end: Rgb, leds: usize) -> Vec<Rgb> {
 /// Turn resolved plans into gradient plans: every lit zone that can take
 /// per-LED colours moves from `zones` to `leds`, with a gradient from its
 /// card's colour to its end colour: [`strip_gradient`] on a strip, a
-/// [`gradient`] over `layout(device, zone)` on a header.
+/// [`gradient`] over `layout(device, zone)` on a header. A lit blend zone
+/// stays in `zones`, with the colour halfway between the two.
 pub fn gradients(
     plans: &mut [DevicePlan],
     cards: &[Card],
@@ -156,6 +157,9 @@ pub fn gradients(
                         gradient(color, card.end, &layout(plan.device, zw.zone), capacity)
                     };
                     plan.leds.push(LedWrite { zone: zw.zone, leds });
+                }
+                (Some(color), Some(card), Some(zone)) if zone.blend => {
+                    uniform.push(ZoneWrite::lit(zw.zone, mix(color, card.end, 0.5)));
                 }
                 _ => uniform.push(zw),
             }

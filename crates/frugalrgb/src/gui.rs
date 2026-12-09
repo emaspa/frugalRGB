@@ -551,7 +551,7 @@ impl App {
                 let info = self.devices.get(device)?;
                 let zone = info.zones.iter().find(|z| z.id == zone)?;
                 // Only zones that can show a gradient keep an end colour
-                let end = (zone.leds > 0).then(|| rgb(row.end));
+                let end = (zone.leds > 0 || zone.blend).then(|| rgb(row.end));
                 Some((
                     store::zone_key(info, zone),
                     ZoneState { enabled: row.enabled, color: Some(rgb(row.color)), end },
@@ -784,6 +784,7 @@ pub fn run() -> Result<(), String> {
                 end: Color::from_rgb_u8(255, 255, 255),
                 layout: layout.into(),
                 strip: zone.strip,
+                blend: zone.blend,
             });
         }
     }

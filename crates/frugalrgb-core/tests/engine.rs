@@ -294,6 +294,30 @@ fn a_strip_takes_its_gradient_end_to_end_whatever_the_layout() {
 }
 
 #[test]
+fn a_one_colour_card_shows_the_middle_of_its_gradient() {
+    let gpu = Fake {
+        zones: vec![Zone::new(0, "GPU").blend()],
+        hardware: true,
+        calls: Arc::new(Mutex::new(Vec::new())),
+    };
+    let controllers: Vec<Box<dyn Controller>> = vec![Box::new(gpu)];
+    let devices = DeviceInfo::all(&controllers);
+    let mut cards = [card(0, 0, true, [0, 0, 255])];
+    cards[0].end = [255, 0, 100];
+    let mut plans = engine::resolve(&cards, &devices);
+
+    engine::gradients(&mut plans, &cards, &devices, |_, _| Vec::new());
+
+    assert_eq!(plans[0].zones, [ZoneWrite::lit(0, [128, 0, 178])]);
+    assert!(plans[0].leds.is_empty());
+
+    cards[0].enabled = false;
+    let mut plans = engine::resolve(&cards, &devices);
+    engine::gradients(&mut plans, &cards, &devices, |_, _| Vec::new());
+    assert!(plans.is_empty());
+}
+
+#[test]
 fn a_dark_per_led_zone_stays_a_dark_uniform_write() {
     let (ctrl, _) = per_led_board();
     let controllers = vec![ctrl];

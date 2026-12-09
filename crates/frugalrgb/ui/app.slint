@@ -16,6 +16,8 @@ export struct ZoneCard {
     layout: string,
     // Built-in LEDs in a line: the gradient spans them, no LED counts.
     strip: bool,
+    // One colour for the whole device: a gradient shows its midpoint.
+    blend: bool,
 }
 
 // A checkbox with no state of its own: it shows what the model says, so a
@@ -76,7 +78,7 @@ component ZoneRow inherits Rectangle {
     callback end-painted();
     callback layout-edited(string);
 
-    property <bool> shows-gradient: root.gradient && root.card.addressable;
+    property <bool> shows-gradient: root.gradient && (root.card.addressable || root.card.blend);
 
     min-height: 30px;
     border-radius: 6px;
@@ -105,7 +107,7 @@ component ZoneRow inherits Rectangle {
             color: root.card.enabled ? Palette.foreground : Palette.foreground.transparentize(0.55);
         }
 
-        if root.shows-gradient && !root.card.strip: VerticalLayout {
+        if root.shows-gradient && root.card.addressable && !root.card.strip: VerticalLayout {
             alignment: center;
             LineEdit {
                 width: 130px;
@@ -865,7 +867,7 @@ export component MainWindow inherits Window {
                 }
 
                 if root.effects[root.effect-index] == "Gradient": Text {
-                    text: "Each fan fades from the zone's color to its second swatch and back. Type the LED count of each fan on the header, in chain order: 16,16,8 or 4x16. Where a device cannot store the gradient, turn on Start at login to keep it.";
+                    text: "Each fan fades from the zone's color to its second swatch and back. Type the LED count of each fan on the header, in chain order: 16,16,8 or 4x16. A card that takes one color shows the color halfway between its swatches. Where a device cannot store the gradient, turn on Start at login to keep it.";
                     wrap: word-wrap;
                     font-size: 11px;
                     color: Palette.foreground.transparentize(0.45);

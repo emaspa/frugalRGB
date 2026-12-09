@@ -154,7 +154,7 @@ impl MsiGpu {
         MsiGpu {
             bus,
             name: format!("MSI {card}"),
-            zones: vec![Zone::new(0, "GPU")],
+            zones: vec![Zone::new(0, "GPU").blend()],
             mode: Mode::Static,
             speed: 2,
             correction: Correction::default(),

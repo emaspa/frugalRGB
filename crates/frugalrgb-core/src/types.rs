@@ -98,15 +98,18 @@ pub struct Zone {
     /// graphics card), so a gradient runs once from the first to the last.
     /// Otherwise the zone is a header, where fans close the LEDs into rings.
     pub strip: bool,
+    /// The whole device takes one colour (an MSI graphics card), so in a
+    /// gradient it shows the colour halfway between the zone's two colours.
+    pub blend: bool,
 }
 
 impl Zone {
     pub fn new(id: u8, name: impl Into<String>) -> Self {
-        Zone { id, name: name.into(), is_all: false, leds: 0, strip: false }
+        Zone { id, name: name.into(), is_all: false, leds: 0, strip: false, blend: false }
     }
 
     pub fn all(id: u8, name: impl Into<String>) -> Self {
-        Zone { id, name: name.into(), is_all: true, leds: 0, strip: false }
+        Zone { id, name: name.into(), is_all: true, leds: 0, strip: false, blend: false }
     }
 
     /// The same zone, taking up to `leds` colours of its own.
@@ -117,6 +120,11 @@ impl Zone {
     /// The same zone, as a line of built-in LEDs (the `strip` field).
     pub fn strip(self) -> Self {
         Zone { strip: true, ..self }
+    }
+
+    /// The same zone, showing a gradient's midpoint (the `blend` field).
+    pub fn blend(self) -> Self {
+        Zone { blend: true, ..self }
     }
 }
 
